@@ -1,0 +1,79 @@
+# Template for YOUR other Android projects: copy to .github/workflows/build-apk.yml
+# (adjust 'gradle-version', or use ./gradlew if the project has the wrapper).
+name: Build Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+    # README/docs-only commits do not need a 10-minute build
+    paths-ignore: [ '**.md', 'docs/**', 'dist/**' ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push cancels the older run of the same branch instead of queueing behind it.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The APK and the unit tests are independent: run them side by side instead of one after the other.
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Gradle (dependency + build cache)
+        uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '8.9'
+          # The default branch writes the cache; every other run reads it. Keeps caches small and warm.
+          cache-read-only: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/master' }}
+
+      - name: Build Debug APK (with per-task timing report)
+        run: gradle assembleDebug --profile --stacktrace
+
+      - name: Show signing certificate (must be identical on every build)
+        run: |
+          APKSIGNER=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs app/build/outputs/apk/debug/app-debug.apk | grep -E "SHA-256|DN" || true
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
+
+      # Open this to see which Gradle tasks took the time.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gradle-profile-report
+          path: build/reports/profile
+          retention-days: 7
+
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '8.9'
+          cache-read-only: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/master' }}
+      - run: gradle testDebugUnitTest --stacktrace

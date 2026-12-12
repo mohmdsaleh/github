@@ -147,3 +147,6 @@ gradle assembleDebug
 
 ## 7.8.0
 - Signing via Secrets is now one step: the app encrypts (libsodium sealed box, pure Kotlin, verified against libsodium) and creates the 4 GitHub secrets itself; copy/paste remains as a fallback when the token cannot write secrets.
+
+## v7.9
+- Stable signing: no `.jks` needed. **Create a new key for me** generates a 30-year RSA-2048 PKCS12 keystore on the device with a random password, fills in alias/password, and offers **Save backup (.jks)** to Downloads/GitUploader.

@@ -2075,11 +2075,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * Stages the stable-signing setup: the user's keystore + a workflow that re-signs every build with it.
      * Nothing is committed; the files appear in Changes for review.
      */
-    fun setupStableSigning(uri: Uri, storePassword: String, alias: String, keyPassword: String, onDone: (String) -> Unit) {
+    fun setupStableSigning(uri: Uri?, storePassword: String, alias: String, keyPassword: String, generated: ByteArray? = null, onDone: (String) -> Unit) {
         viewModelScope.launch {
             try {
-                val bytes = withContext(Dispatchers.IO) {
-                    getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                val bytes = generated ?: withContext(Dispatchers.IO) {
+                    getApplication<Application>().contentResolver.openInputStream(uri!!)?.use { it.readBytes() }
                 } ?: throw IllegalStateException("Could not read the keystore file.")
                 if (bytes.size > 200_000) throw IllegalStateException("That does not look like a keystore (file is too large).")
                 val info = SigningSetup.inspect(bytes, storePassword)
@@ -2104,11 +2104,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * Secrets variant: stages only the workflow (it reads the key from GitHub Secrets) and returns the four
      * name/value pairs the user must create on github.com. Nothing sensitive is written to the repository.
      */
-    fun setupSigningSecrets(uri: Uri, storePassword: String, alias: String, keyPassword: String, onDone: (List<Pair<String, String>>?, String, Boolean) -> Unit) {
+    fun setupSigningSecrets(uri: Uri?, storePassword: String, alias: String, keyPassword: String, generated: ByteArray? = null, onDone: (List<Pair<String, String>>?, String, Boolean) -> Unit) {
         viewModelScope.launch {
             try {
-                val bytes = withContext(Dispatchers.IO) {
-                    getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                val bytes = generated ?: withContext(Dispatchers.IO) {
+                    getApplication<Application>().contentResolver.openInputStream(uri!!)?.use { it.readBytes() }
                 } ?: throw IllegalStateException("Could not read the keystore file.")
                 if (bytes.size > 35_000) throw IllegalStateException("GitHub Secrets accept at most 48 KB; this keystore is too large.")
                 val info = SigningSetup.inspect(bytes, storePassword)

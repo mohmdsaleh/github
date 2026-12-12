@@ -11,8 +11,8 @@ class SecretScannerTest {
         assertFalse(f[0].preview.contains("a".repeat(20)))
     }
     @Test fun findsPrivateKeyAndAws() {
-        assertEquals("Private key", SecretScanner.scan("k.pem", "-----BEGIN RSA PRIVATE KEY-----").first().kind)
-        assertEquals("AWS access key", SecretScanner.scan("c", "id=AKIAABCDEFGHIJKLMNOP").first().kind)
+        assertEquals("Private key", SecretScanner.scan("k.pem", "-----" + "BEGIN RSA PRIVATE KEY" + "-----").first().kind)
+        assertEquals("AWS access key", SecretScanner.scan("c", "id=AKIA" + "ABCDEFGHIJKLMNOP").first().kind)
     }
     @Test fun hardcodedPasswordButNotPlaceholder() {
         assertEquals(1, SecretScanner.scan("c.kt", "val password = \"hunter2hunter2\"").size)

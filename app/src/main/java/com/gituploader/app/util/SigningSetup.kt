@@ -1,0 +1,94 @@
+package com.gituploader.app.util
+
+import java.io.ByteArrayInputStream
+import java.security.KeyStore
+
+/** Builds the files that make every Actions build carry the SAME signature, so installs update in place. */
+object SigningSetup {
+    const val KEYSTORE_PATH = ".github/signing/app.jks"
+    const val WORKFLOW_PATH = ".github/workflows/android-signed-build.yml"
+
+    class KeyInfo(val verified: Boolean, val aliases: List<String>, val message: String, val wrongPassword: Boolean = false)
+
+    /** YAML single-quoted scalar (the only escape inside is a doubled quote). */
+    fun yamlQuote(s: String) = "'" + s.replace("'", "''") + "'"
+
+    /**
+     * Opens the keystore on the device when possible (PKCS12 or BKS). Android cannot open the old JKS format,
+     * in which case the check is skipped and the real verification happens in the workflow.
+     */
+    fun inspect(bytes: ByteArray, storePassword: String): KeyInfo {
+        var wrong = false
+        for (type in listOf("PKCS12", "BKS")) {
+            try {
+                val ks = KeyStore.getInstance(type)
+                ks.load(ByteArrayInputStream(bytes), storePassword.toCharArray())
+                return KeyInfo(true, ks.aliases().toList(), "Keystore opened ($type).")
+            } catch (e: java.io.IOException) {
+                if (e.cause is java.security.UnrecoverableKeyException || e.message?.contains("password", true) == true) wrong = true
+            } catch (_: Exception) {
+            }
+        }
+        return if (wrong) KeyInfo(false, emptyList(), "The keystore password looks wrong.", wrongPassword = true)
+        else KeyInfo(false, emptyList(), "Could not open the file on this device (old JKS format?). It will be verified by the build.")
+    }
+
+    fun workflow(alias: String, storePassword: String, keyPassword: String): String = """
+name: Build signed APK
+
+# Builds the debug APK, then re-signs it with the stable key in $KEYSTORE_PATH.
+# Every build then has the same signature, so the APK installs as an UPDATE (no uninstall needed).
+on:
+  push:
+    branches: [ main, master ]
+    paths-ignore: [ '**.md' ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: signed-build-${'$'}{{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      KS_PASS: ${yamlQuote(storePassword)}
+      KEY_ALIAS: ${yamlQuote(alias)}
+      KEY_PASS: ${yamlQuote(keyPassword)}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v5
+
+      - name: Build debug APK
+        run: |
+          if [ -f ./gradlew ]; then chmod +x ./gradlew; ./gradlew assembleDebug --stacktrace; else gradle assembleDebug --stacktrace; fi
+
+      - name: Re-sign with the stable key
+        run: |
+          APKSIGNER=${'$'}(ls -d "${'$'}ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          mkdir -p signed
+          found=0
+          for apk in ${'$'}(find . -path '*/build/outputs/apk/debug/*.apk' ! -name '*unsigned*'); do
+            found=1
+            "${'$'}APKSIGNER" sign --ks $KEYSTORE_PATH --ks-pass env:KS_PASS --ks-key-alias "${'$'}KEY_ALIAS" --key-pass env:KEY_PASS --out "signed/${'$'}(basename "${'$'}apk")" "${'$'}apk"
+            "${'$'}APKSIGNER" verify --print-certs "signed/${'$'}(basename "${'$'}apk")" | grep -E "SHA-256" || true
+          done
+          if [ "${'$'}found" = 0 ]; then echo "No debug APK was produced"; exit 1; fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-apk
+          path: signed/*.apk
+          retention-days: 30
+""".trimStart()
+}

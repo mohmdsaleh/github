@@ -135,3 +135,9 @@ gradle assembleDebug
 - Branches: rename and "Make default" from the branch list.
 - Drafts autosave 1.5 s after you stop typing.
 - CI: tests and APK build run in parallel, docs-only commits skip the build, Gradle build cache enabled, per-task timing report uploaded as an artifact. Template for other projects: docs/android-fast-build.yml
+
+## 7.6.0
+- GitHub → Manage → "App signing": attach your .jks + passwords; the app stages the keystore and a workflow (.github/workflows/android-signed-build.yml) that re-signs every build with it, so new APKs install as updates. Needs a token with the `workflow` scope.
+
+## 7.6.1
+- Messages (snackbars) can be dismissed: tap them, press the X, or swipe.

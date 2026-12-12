@@ -54,6 +54,7 @@ import com.gituploader.app.util.Merge3
 import com.gituploader.app.util.EditorOps
 import com.gituploader.app.util.GitHash
 import com.gituploader.app.util.SecretScanner
+import com.gituploader.app.util.SigningSetup
 import com.gituploader.app.data.RepoSnapshot
 import com.gituploader.app.data.SavedFile
 import com.gituploader.app.data.SearchOptions
@@ -2066,6 +2067,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 info("Staged: $parts" + (if (unchanged > 0) " • $unchanged identical file(s) skipped" else "") + " — commit from the Changes tab")
             } catch (e: Exception) {
                 reportError("Could not stage the upload", e)
+            }
+        }
+    }
+
+    /**
+     * Stages the stable-signing setup: the user's keystore + a workflow that re-signs every build with it.
+     * Nothing is committed; the files appear in Changes for review.
+     */
+    fun setupStableSigning(uri: Uri, storePassword: String, alias: String, keyPassword: String, onDone: (String) -> Unit) {
+        viewModelScope.launch {
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                } ?: throw IllegalStateException("Could not read the keystore file.")
+                if (bytes.size > 200_000) throw IllegalStateException("That does not look like a keystore (file is too large).")
+                val info = SigningSetup.inspect(bytes, storePassword)
+                if (info.wrongPassword) { onDone("Wrong keystore password."); return@launch }
+                val useAlias = alias.trim().ifEmpty { info.aliases.firstOrNull() ?: "" }
+                if (useAlias.isEmpty()) { onDone("Enter the key alias."); return@launch }
+                if (info.verified && info.aliases.none { it.equals(useAlias, true) }) { onDone("Alias '$useAlias' not found. Available: ${info.aliases.joinToString()}"); return@launch }
+                val kp = keyPassword.ifEmpty { storePassword }
+                stageAdd(SigningSetup.KEYSTORE_PATH, bytes)
+                stageAdd(SigningSetup.WORKFLOW_PATH, SigningSetup.workflow(useAlias, storePassword, kp).toByteArray(Charsets.UTF_8))
+                _uiState.update { it.copy(repoTab = RepoTab.CHANGES) }
+                info("Staged ${SigningSetup.KEYSTORE_PATH} and ${SigningSetup.WORKFLOW_PATH}. ${info.message} Commit them from Changes.")
+                onDone("")
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                onDone(e.message ?: "Failed")
             }
         }
     }

@@ -193,6 +193,49 @@ private fun RepoSettingsSection(state: AppUiState, vm: MainViewModel) {
     }
 }
 
+/** Lets the user attach a .jks so every Actions build is signed with the same key (installs update in place). */
+@Composable
+private fun StableSigningSection(state: AppUiState, vm: MainViewModel) {
+    var open by remember { mutableStateOf(false) }
+    var uri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var fileName by remember { mutableStateOf("") }
+    var storePass by remember { mutableStateOf("") }
+    var alias by remember { mutableStateOf("") }
+    var keyPass by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    val picker = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { u ->
+        if (u != null) { uri = u; fileName = u.lastPathSegment?.substringAfterLast('/') ?: "keystore" }
+    }
+    val isPublic = state.selectedRepo?.private == false
+    Section("App signing (update without uninstall)", "Same signature on every build") {
+        Text("Each Actions build creates a new random debug key, so Android refuses to update the installed app. Attach your .jks once: the build is re-signed with it, and new APKs install as updates.", style = MaterialTheme.typography.bodySmall)
+        OutlinedButton(onClick = { open = true }) { Text("Set up stable signing…") }
+    }
+    if (open) AlertDialog(
+        onDismissRequest = { if (!busy) open = false },
+        title = { Text("Stable signing") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
+                if (isPublic) Text("⚠ This repository is PUBLIC. The keystore and its passwords would be visible to everyone, and anyone could sign apps as you. Make the repository private first.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                OutlinedButton(onClick = { picker.launch(arrayOf("*/*")) }) { Text(if (uri == null) "Choose .jks / .keystore file" else fileName) }
+                OutlinedTextField(storePass, { storePass = it }, label = { Text("Keystore password") }, singleLine = true, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(alias, { alias = it }, label = { Text("Key alias (blank = first)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(keyPass, { keyPass = it }, label = { Text("Key password (blank = same)") }, singleLine = true, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                Text("The keystore and a workflow file are added to Changes. Nothing is committed until you do it. The passwords are written into the workflow file, which is why the repository should be private.", style = MaterialTheme.typography.labelSmall)
+                if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = uri != null && storePass.isNotEmpty() && !busy, onClick = {
+                busy = true; error = ""
+                vm.setupStableSigning(uri!!, storePass, alias, keyPass) { msg -> busy = false; if (msg.isEmpty()) open = false else error = msg }
+            }) { Text(if (busy) "Checking…" else "Add to changes") }
+        },
+        dismissButton = { TextButton(onClick = { open = false }, enabled = !busy) { Text("Cancel") } }
+    )
+}
+
 /** GitHub → Manage: labels, milestones, collaborators, security alerts, Actions secrets, branch protection. */
 @Composable
 fun ManagePanel(state: AppUiState, vm: MainViewModel) {
@@ -204,6 +247,7 @@ fun ManagePanel(state: AppUiState, vm: MainViewModel) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (m.busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         item { RepoSettingsSection(state, vm) }
+        item { StableSigningSection(state, vm) }
         item {
             Section("Labels", "${m.labels?.size ?: "…"} label(s)") {
                 m.labels?.forEach { l ->

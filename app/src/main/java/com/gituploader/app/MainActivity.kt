@@ -14,6 +14,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Scaffold
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -153,7 +156,7 @@ fun GitUploaderApp(viewModel: MainViewModel = viewModel()) {
         val result = snackbarHostState.showSnackbar(
             message = snack.text,
             actionLabel = actionLabel,
-            withDismissAction = snack.isError,
+            withDismissAction = true,
             duration = if (actionLabel != null) SnackbarDuration.Long else SnackbarDuration.Short
         )
         if (result == SnackbarResult.ActionPerformed) {
@@ -167,7 +170,28 @@ fun GitUploaderApp(viewModel: MainViewModel = viewModel()) {
     }
 
     Scaffold(
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
+        snackbarHost = {
+            // Tap the message, press ✕ or swipe it away: it never traps the buttons behind it.
+            SnackbarHost(hostState = snackbarHostState) { data ->
+                val dismissState = androidx.compose.material3.rememberSwipeToDismissBoxState(confirmValueChange = {
+                    if (it != androidx.compose.material3.SwipeToDismissBoxValue.Settled) data.dismiss()
+                    true
+                })
+                androidx.compose.material3.SwipeToDismissBox(state = dismissState, backgroundContent = {}) {
+                    androidx.compose.material3.Snackbar(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp).clickable { data.dismiss() },
+                        action = data.visuals.actionLabel?.let { label ->
+                            { androidx.compose.material3.TextButton(onClick = { data.performAction() }) { androidx.compose.material3.Text(label) } }
+                        },
+                        dismissAction = {
+                            androidx.compose.material3.IconButton(onClick = { data.dismiss() }) {
+                                androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Default.Close, "Dismiss")
+                            }
+                        }
+                    ) { androidx.compose.material3.Text(data.visuals.message) }
+                }
+            }
+        }
     ) { innerPadding ->
         Box(
             modifier = Modifier

@@ -204,6 +204,12 @@ private fun StableSigningSection(state: AppUiState, vm: MainViewModel) {
     var keyPass by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var useSecrets by remember { mutableStateOf(state.selectedRepo?.private == false) }
+    var secrets by remember { mutableStateOf<List<Pair<String, String>>?>(null) }
+    var secretsError by remember { mutableStateOf("") }
+    var createdMsg by remember { mutableStateOf<String?>(null) }
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    val context = androidx.compose.ui.platform.LocalContext.current
     val picker = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { u ->
         if (u != null) { uri = u; fileName = u.lastPathSegment?.substringAfterLast('/') ?: "keystore" }
     }
@@ -217,23 +223,69 @@ private fun StableSigningSection(state: AppUiState, vm: MainViewModel) {
         title = { Text("Stable signing") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
-                if (isPublic) Text("⚠ This repository is PUBLIC. The keystore and its passwords would be visible to everyone, and anyone could sign apps as you. Make the repository private first.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Keep the key in GitHub Secrets", style = MaterialTheme.typography.bodyMedium)
+                        Text("Recommended for public repositories: nothing sensitive is written to the repository.", style = MaterialTheme.typography.labelSmall)
+                    }
+                    Switch(useSecrets, { useSecrets = it })
+                }
+                if (isPublic && !useSecrets) Text("⚠ This repository is PUBLIC. The keystore and its passwords would be visible to everyone, and anyone could sign apps as you. Turn on GitHub Secrets, or make the repository private.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 OutlinedButton(onClick = { picker.launch(arrayOf("*/*")) }) { Text(if (uri == null) "Choose .jks / .keystore file" else fileName) }
                 OutlinedTextField(storePass, { storePass = it }, label = { Text("Keystore password") }, singleLine = true, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(alias, { alias = it }, label = { Text("Key alias (blank = first)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(keyPass, { keyPass = it }, label = { Text("Key password (blank = same)") }, singleLine = true, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-                Text("The keystore and a workflow file are added to Changes. Nothing is committed until you do it. The passwords are written into the workflow file, which is why the repository should be private.", style = MaterialTheme.typography.labelSmall)
+                Text(if (useSecrets) "Only a workflow file is added to Changes. The app creates the 4 GitHub secrets for you (or shows the values to paste if your token is not allowed to)." else "The keystore and a workflow file are added to Changes. Nothing is committed until you do it. The passwords are written into the workflow file, which is why the repository should be private.", style = MaterialTheme.typography.labelSmall)
                 if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
         },
         confirmButton = {
             TextButton(enabled = uri != null && storePass.isNotEmpty() && !busy, onClick = {
                 busy = true; error = ""
-                vm.setupStableSigning(uri!!, storePass, alias, keyPass) { msg -> busy = false; if (msg.isEmpty()) open = false else error = msg }
-            }) { Text(if (busy) "Checking…" else "Add to changes") }
+                if (useSecrets) vm.setupSigningSecrets(uri!!, storePass, alias, keyPass) { list, msg, created ->
+                    busy = false
+                    if (list == null) error = msg
+                    else { open = false; if (created) createdMsg = "The 4 secrets were created on GitHub automatically.\nThe workflow file is waiting in Changes: commit it to start signed builds." else { secretsError = msg; secrets = list } }
+                }
+                else vm.setupStableSigning(uri!!, storePass, alias, keyPass) { msg -> busy = false; if (msg.isEmpty()) open = false else error = msg }
+            }) { Text(if (busy) "Checking…" else if (useSecrets) "Prepare secrets" else "Add to changes") }
         },
         dismissButton = { TextButton(onClick = { open = false }, enabled = !busy) { Text("Cancel") } }
     )
+    createdMsg?.let { m ->
+        AlertDialog(
+            onDismissRequest = { createdMsg = null },
+            title = { Text("Secrets created ✓") },
+            text = { Text(m) },
+            confirmButton = { TextButton(onClick = { createdMsg = null }) { Text("OK") } }
+        )
+    }
+    secrets?.let { list ->
+        AlertDialog(
+            onDismissRequest = { secrets = null },
+            title = { Text("Create these 4 secrets on GitHub") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    if (secretsError.isNotEmpty()) Text("Automatic creation failed: $secretsError\n(The token needs the 'repo' scope, or 'Secrets: write' for a fine-grained token.)", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    Text("Create them by hand instead: for each row press Copy, open the GitHub page, paste the name and the value, then Add secret.", style = MaterialTheme.typography.bodySmall)
+                    list.forEach { (name, value) ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(name, fontWeight = FontWeight.SemiBold)
+                                Text(if (name.endsWith("BASE64")) "${value.length} characters" else value, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            TextButton(onClick = { clipboard.setText(androidx.compose.ui.text.AnnotatedString(value)) }) { Text("Copy") }
+                        }
+                    }
+                    state.selectedRepo?.let { r ->
+                        OutlinedButton(onClick = { com.gituploader.app.ui.components.openUrl(context, "https://github.com/${r.fullName}/settings/secrets/actions/new") }) { Text("Open GitHub secrets page") }
+                    }
+                    Text("Keep your own copy of the .jks and passwords: GitHub never shows a secret again. Then commit the workflow from Changes.", style = MaterialTheme.typography.labelSmall)
+                }
+            },
+            confirmButton = { TextButton(onClick = { secrets = null }) { Text("Done") } }
+        )
+    }
 }
 
 /** GitHub → Manage: labels, milestones, collaborators, security alerts, Actions secrets, branch protection. */

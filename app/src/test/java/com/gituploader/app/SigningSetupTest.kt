@@ -19,6 +19,13 @@ class SigningSetupTest {
         assertTrue(y.contains("apksigner"))
         assertFalse(y.contains("\${'$'}"))   // no unexpanded template escapes
     }
+    @Test fun secretsWorkflowHasNoLiteralSecrets() {
+        val y = SigningSetup.workflowFromSecrets()
+        assertTrue(y.contains("secrets.KEYSTORE_BASE64")); assertTrue(y.contains("secrets.KEYSTORE_PASSWORD"))
+        assertTrue(y.contains("secrets.KEY_ALIAS")); assertTrue(y.contains("secrets.KEY_PASSWORD"))
+        assertTrue(y.contains("base64 -d")); assertFalse(y.contains("'x'")); assertFalse(y.contains(".github/signing"))
+        assertTrue(y.contains("--ks \"\$RUNNER_TEMP/app.jks\""))
+    }
     @Test fun inspectsRealKeystoreWhenKeytoolExists() {
         val dir = File(System.getProperty("java.io.tmpdir"), "ks-" + System.nanoTime()).apply { mkdirs() }
         val f = File(dir, "t.p12")

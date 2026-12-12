@@ -2100,6 +2100,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Secrets variant: stages only the workflow (it reads the key from GitHub Secrets) and returns the four
+     * name/value pairs the user must create on github.com. Nothing sensitive is written to the repository.
+     */
+    fun setupSigningSecrets(uri: Uri, storePassword: String, alias: String, keyPassword: String, onDone: (List<Pair<String, String>>?, String, Boolean) -> Unit) {
+        viewModelScope.launch {
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                } ?: throw IllegalStateException("Could not read the keystore file.")
+                if (bytes.size > 35_000) throw IllegalStateException("GitHub Secrets accept at most 48 KB; this keystore is too large.")
+                val info = SigningSetup.inspect(bytes, storePassword)
+                if (info.wrongPassword) { onDone(null, "Wrong keystore password.", false); return@launch }
+                val useAlias = alias.trim().ifEmpty { info.aliases.firstOrNull() ?: "" }
+                if (useAlias.isEmpty()) { onDone(null, "Enter the key alias.", false); return@launch }
+                if (info.verified && info.aliases.none { it.equals(useAlias, true) }) { onDone(null, "Alias '$useAlias' not found. Available: ${info.aliases.joinToString()}", false); return@launch }
+                val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                workspace.pending.adds.remove(SigningSetup.KEYSTORE_PATH)
+                stageAdd(SigningSetup.WORKFLOW_PATH, SigningSetup.workflowFromSecrets().toByteArray(Charsets.UTF_8))
+                _uiState.update { it.copy(repoTab = RepoTab.CHANGES) }
+                val values = listOf(
+                    "KEYSTORE_BASE64" to b64, "KEYSTORE_PASSWORD" to storePassword,
+                    "KEY_ALIAS" to useAlias, "KEY_PASSWORD" to keyPassword.ifEmpty { storePassword }
+                )
+                // Try to create the four secrets directly; if the token may not write secrets, fall back to copy/paste.
+                val c = ctx()
+                var autoError = ""
+                val created = if (c == null) false else try {
+                    api.putActionsSecrets(c.token, c.owner, c.name, values.toMap()); true
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    autoError = e.message ?: "unknown error"; false
+                }
+                if (created) info("The 4 secrets were created on GitHub and the workflow is staged. Commit it from Changes.")
+                else info("Staged ${SigningSetup.WORKFLOW_PATH}. Create the 4 secrets on GitHub, then commit.")
+                onDone(values, autoError, created)
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                onDone(null, e.message ?: "Failed", false)
+            }
+        }
+    }
+
     /** Removes staged uploads whose content is identical to what GitHub already has. */
     fun dropUnchangedAdds() {
         val c = ctx() ?: return

@@ -141,3 +141,9 @@ gradle assembleDebug
 
 ## 7.6.1
 - Messages (snackbars) can be dismissed: tap them, press the X, or swipe.
+
+## 7.7.0
+- Signing via GitHub Secrets: the app prepares the workflow and shows the 4 secret names/values (with Copy) to paste on github.com; nothing sensitive is committed.
+
+## 7.8.0
+- Signing via Secrets is now one step: the app encrypts (libsodium sealed box, pure Kotlin, verified against libsodium) and creates the 4 GitHub secrets itself; copy/paste remains as a fallback when the token cannot write secrets.

@@ -91,4 +91,16 @@ jobs:
           path: signed/*.apk
           retention-days: 30
 """.trimStart()
+
+    /** Names of the four repository secrets the secrets-based workflow reads. */
+    val SECRET_NAMES = listOf("KEYSTORE_BASE64", "KEYSTORE_PASSWORD", "KEY_ALIAS", "KEY_PASSWORD")
+
+    /** Same build, but the key and passwords come from GitHub Secrets — nothing sensitive is written to the repository. */
+    fun workflowFromSecrets(): String = workflow("x", "x", "x")
+        .replace("# Builds the debug APK, then re-signs it with the stable key in $KEYSTORE_PATH.", "# Builds the debug APK, then re-signs it with the stable key stored in GitHub Secrets.")
+        .replace("      KS_PASS: 'x'\n      KEY_ALIAS: 'x'\n      KEY_PASS: 'x'\n",
+            "      KEYSTORE_BASE64: ${'$'}{{ secrets.KEYSTORE_BASE64 }}\n      KS_PASS: ${'$'}{{ secrets.KEYSTORE_PASSWORD }}\n      KEY_ALIAS: ${'$'}{{ secrets.KEY_ALIAS }}\n      KEY_PASS: ${'$'}{{ secrets.KEY_PASSWORD }}\n")
+        .replace("      - name: Re-sign with the stable key\n        run: |\n",
+            "      - name: Re-sign with the stable key\n        run: |\n          if [ -z \"${'$'}KEYSTORE_BASE64\" ]; then echo \"Secret KEYSTORE_BASE64 is missing (Settings > Secrets and variables > Actions)\"; exit 1; fi\n          echo \"${'$'}KEYSTORE_BASE64\" | base64 -d > \"${'$'}RUNNER_TEMP/app.jks\"\n")
+        .replace("--ks $KEYSTORE_PATH", "--ks \"${'$'}RUNNER_TEMP/app.jks\"")
 }

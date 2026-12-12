@@ -17,7 +17,7 @@ android {
         minSdk = 24
         targetSdk = 35
         versionCode = 1000 + (ciRun ?: 0)
-        versionName = "7.6.1" + (if (ciRun != null) "-build.$ciRun" else "")
+        versionName = "7.8.0" + (if (ciRun != null) "-build.$ciRun" else "")
 
         vectorDrawables {
             useSupportLibrary = true

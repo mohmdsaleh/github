@@ -1060,6 +1060,21 @@ class GitHubApiClient(private val apiBase: String = "https://api.github.com") {
         pointer
     }
 
+    /** Creates or updates Actions secrets: each value is sealed with the repository's public key first. */
+    suspend fun putActionsSecrets(token: String, owner: String, repo: String, secrets: Map<String, String>) = withContext(Dispatchers.IO) {
+        val pk = apiJson.decodeFromString<SecretPublicKey>(executeAuthorized(token, "GET", "${repoUrl(owner, repo)}/actions/secrets/public-key"))
+        val keyBytes = Base64.decode(pk.key, Base64.DEFAULT)
+        for ((name, value) in secrets) {
+            val sealed = com.gituploader.app.util.SealedBox.seal(value.toByteArray(Charsets.UTF_8), keyBytes)
+            val body = apiJson.encodeToString(PutSecretRequest(Base64.encodeToString(sealed, Base64.NO_WRAP), pk.keyId))
+            try {
+                executeAuthorized(token, "PUT", "${repoUrl(owner, repo)}/actions/secrets/${Uri.encode(name)}", body)
+            } catch (e: GitHubApiException) {
+                throw e.withPrefix("Secret $name: ")
+            }
+        }
+    }
+
     suspend fun getContributorStats(token: String, owner: String, repo: String): List<ContributorStat>? = withContext(Dispatchers.IO) {
         val raw = executeAuthorized(token, "GET", "${repoUrl(owner, repo)}/stats/contributors").trim()
         if (!raw.startsWith("[")) null else apiJson.decodeFromString<List<ContributorStat>>(raw)

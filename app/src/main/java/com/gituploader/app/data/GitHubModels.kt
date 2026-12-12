@@ -785,3 +785,6 @@ data class ContributorAuthor(val login: String = "")
 
 @Serializable
 data class WeekActivity(val total: Int = 0, val week: Long = 0)
+
+@Serializable data class SecretPublicKey(@SerialName("key_id") val keyId: String, val key: String)
+@Serializable data class PutSecretRequest(@SerialName("encrypted_value") val encryptedValue: String, @SerialName("key_id") val keyId: String)

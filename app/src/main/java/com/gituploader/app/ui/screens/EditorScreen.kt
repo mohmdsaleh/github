@@ -28,6 +28,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
@@ -140,6 +142,10 @@ fun EditorTab(
     var closeCandidate by remember { mutableStateOf<TabDoc?>(null) }
     var showCommit by remember { mutableStateOf(false) }
     var showGoto by remember { mutableStateOf(false) }
+    var showRename by remember { mutableStateOf(false) }
+    var showProblems by remember { mutableStateOf(false) }
+    var showHunks by remember { mutableStateOf(false) }
+    var showChangeAll by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf<TabDoc?>(null) }
     var matchCount by remember { mutableStateOf(0) }
     var showSymbols by remember { mutableStateOf(false) }
@@ -204,6 +210,7 @@ fun EditorTab(
                             Icon(if (doc.preview) Icons.Default.Edit else Icons.Default.Preview, "Toggle preview")
                         }
                     }
+                    IconButton(onClick = onToggleZen) { Icon(if (zen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen, if (zen) "Exit full screen" else "Full screen") }
                     IconButton(onClick = { ws.find.open = !ws.find.open }) { Icon(Icons.Default.Search, "Find & replace", tint = if (ws.find.open) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface) }
                     IconButton(onClick = { showCommit = true }, enabled = doc.dirty) { Icon(Icons.Default.Check, "Commit this file") }
                 }
@@ -217,12 +224,23 @@ fun EditorTab(
                             onDelete = { confirmDelete = doc }, onCommit = { showCommit = true },
                             onCopy = { clipboard.setText(AnnotatedString(it)) },
                             onOpenUrl = { openUrl(context, it) },
-                            onSymbols = { showSymbols = true }, onSnippets = { showSnippets = true }, onCompare = { showCompare = true }, onGist = { showGist = true }
+                            onSymbols = { showSymbols = true }, onSnippets = { showSnippets = true }, onCompare = { showCompare = true }, onGist = { showGist = true }, onRename = { showRename = true }, onChangeAll = { showChangeAll = true }, onHunks = { showHunks = true }
                         )
                     }
                 }
             }
             val typing = com.gituploader.app.ui.components.rememberImeVisible()
+            if (zen && !typing) {
+                // Full-screen mode has no app bar, so keep a slim bar with the way out.
+                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(doc?.name ?: "", Modifier.weight(1f), fontSize = 12.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (doc != null && doc.isText) {
+                        IconButton(onClick = { ws.find.open = !ws.find.open }, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.Search, "Find", Modifier.size(18.dp)) }
+                        IconButton(onClick = { showCommit = true }, enabled = doc.dirty, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.Check, "Commit", Modifier.size(18.dp)) }
+                    }
+                    IconButton(onClick = onToggleZen, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.FullscreenExit, "Exit full screen", Modifier.size(18.dp)) }
+                }
+            }
             if (!typing) {
                 TabStrip(vm, palette, onClose = { d -> if (d.dirty) closeCandidate = d else vm.closeDoc(d) })
                 HorizontalDivider()
@@ -234,12 +252,42 @@ fun EditorTab(
                 if (doc.isText && ws.find.open) {
                     EditorFindBar(doc, ws.find, matchCount, palette)
                 }
-                if (!typing && doc.isText && doc.path.startsWith(".github/workflows/") && (doc.path.endsWith(".yml") || doc.path.endsWith(".yaml"))) {
+                if (!typing && state.settings.showProblems && doc.isText && doc.path.startsWith(".github/workflows/") && (doc.path.endsWith(".yml") || doc.path.endsWith(".yaml"))) {
                     val warnings = remember(doc.text) { WorkflowLint.check(doc.text) }
-                    Surface(color = if (warnings.isEmpty()) androidx.compose.ui.graphics.Color(0x3322AA44) else androidx.compose.ui.graphics.Color(0x33D29922)) {
-                        Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp)) {
-                            Text(if (warnings.isEmpty()) "✓ Workflow check passed" else "⚠ ${warnings.size} workflow issue(s)", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
-                            warnings.take(4).forEach { Text("• $it", fontSize = 11.sp) }
+                    val sig = warnings.joinToString("|")
+                    if (doc.dismissedLint != sig) Surface(color = if (warnings.isEmpty()) androidx.compose.ui.graphics.Color(0x3322AA44) else androidx.compose.ui.graphics.Color(0x33D29922)) {
+                        Row(Modifier.fillMaxWidth().padding(start = 10.dp), verticalAlignment = Alignment.Top) {
+                            Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
+                                Text(if (warnings.isEmpty()) "✓ Workflow check passed" else "⚠ ${warnings.size} workflow issue(s)", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                                warnings.take(4).forEach { Text("• $it", fontSize = 11.sp) }
+                            }
+                            IconButton(onClick = { doc.dismissedLint = sig }, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.Close, "Close", Modifier.size(16.dp)) }
+                        }
+                    }
+                }
+                if (!typing && state.settings.showProblems && doc.isText && !doc.path.startsWith(".github/workflows/")) {
+                    val problems = remember(doc.text, doc.path) { com.gituploader.app.util.SyntaxLint.check(doc.path, doc.text) }
+                    val sig = problems.joinToString("|") { "${it.line}:${it.message}" }
+                    if (problems.isNotEmpty() && doc.dismissedLint != sig) {
+                        Surface(color = androidx.compose.ui.graphics.Color(0x33F85149), modifier = Modifier.fillMaxWidth()) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("⚠ Line ${problems[0].line}: ${problems[0].message}" + (if (problems.size > 1) "  (+${problems.size - 1})" else ""), fontSize = 12.sp,
+                                    modifier = Modifier.weight(1f).clickable { if (problems.size > 1) showProblems = true else doc.reveal = EditorOps.offsetOfLine(doc.text, problems[0].line) }.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                IconButton(onClick = { doc.dismissedLint = sig }, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.Close, "Close", Modifier.size(16.dp)) }
+                            }
+                        }
+                    }
+                }
+                if (!typing && doc.isText && !doc.path.startsWith(".github/workflows/")) {
+                    val caretLine = EditorOps.lineOfOffset(doc.text, doc.tfv.selection.start)
+                    val lang = remember(doc.path) { Syntax.languageFor(doc.path).id }
+                    val crumbs = remember(caretLine, doc.text.length, doc.path) { if (doc.text.length < 300_000) com.gituploader.app.util.Breadcrumbs.at(doc.text, lang, caretLine) else emptyList() }
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(doc.path.split('/').takeLast(2).joinToString(" › "), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                        crumbs.forEach { c ->
+                            Text(" › ", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(c.name, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.clickable { doc.reveal = EditorOps.offsetOfLine(doc.text, c.line) })
                         }
                     }
                 }
@@ -260,8 +308,9 @@ fun EditorTab(
                                         EditorShortcut.FIND -> ws.find.open = true
                                         EditorShortcut.QUICK_OPEN -> onQuickOpen()
                                         EditorShortcut.PALETTE -> onPalette()
+                                        EditorShortcut.BACK -> vm.navigateBack()
                                     }
-                                }, onMatchCount = { matchCount = it }) }
+                                }, onMatchCount = { matchCount = it }, onFontSize = { n -> vm.updateSettings { it.copy(fontSize = n) } }) }
                             }
                         }
                         DocKind.IMAGE -> ImageDoc(doc)
@@ -411,6 +460,94 @@ fun EditorTab(
             dismissButton = { TextButton(onClick = { vm.closeFileCompare() }) { Text("Close") } }
         )
     }
+    state.importChoices?.let { choices ->
+        AlertDialog(
+            onDismissRequest = { vm.dismissImportChoices() },
+            title = { Text("Which one?") },
+            text = { Column(Modifier.verticalScroll(rememberScrollState())) { choices.forEach { fq -> TextButton(onClick = { doc?.let { d -> vm.applyImport(d, fq) } ?: vm.dismissImportChoices() }) { Text(fq, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) } } } },
+            confirmButton = { TextButton(onClick = { vm.dismissImportChoices() }) { Text("Cancel") } }
+        )
+    }
+    state.definitionHits?.let { hits ->
+        AlertDialog(
+            onDismissRequest = { vm.dismissDefinitions() },
+            title = { Text("Definitions") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    hits.forEach { h ->
+                        TextButton(onClick = { vm.openDefinition(doc, h) }) { Text("${h.path}:${h.line + 1}", maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { vm.dismissDefinitions() }) { Text("Close") } }
+        )
+    }
+    if (showHunks && doc != null) {
+        val hunks = remember(doc.text, doc.original) { com.gituploader.app.util.Hunks.compute(doc.original, doc.text) }
+        AlertDialog(
+            onDismissRequest = { showHunks = false },
+            title = { Text("${hunks.size} changed block(s)") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (hunks.isEmpty()) Text("No differences from the committed version.")
+                    hunks.take(40).forEach { h ->
+                        Column {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Line ${h.newStart + 1}", fontWeight = FontWeight.SemiBold, fontSize = 12.sp, modifier = Modifier.weight(1f).clickable { showHunks = false; doc.reveal = EditorOps.offsetOfLine(doc.text, h.newStart) })
+                                TextButton(onClick = { doc.replaceAll(com.gituploader.app.util.Hunks.revert(doc.text, h)) }, enabled = !doc.readOnly) { Text("Revert this block") }
+                            }
+                            com.gituploader.app.util.Hunks.rows(h).take(12).forEach { r ->
+                                Row(Modifier.fillMaxWidth()) {
+                                    Text(r.left ?: "", Modifier.weight(1f).background(if (r.left != null) androidx.compose.ui.graphics.Color(0x33F85149) else androidx.compose.ui.graphics.Color.Transparent).padding(horizontal = 3.dp), fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, fontSize = 10.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                    Spacer(Modifier.width(2.dp))
+                                    Text(r.right ?: "", Modifier.weight(1f).background(if (r.right != null) androidx.compose.ui.graphics.Color(0x3322AA44) else androidx.compose.ui.graphics.Color.Transparent).padding(horizontal = 3.dp), fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, fontSize = 10.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                }
+                            }
+                            if (h.oldLines.size > 12 || h.newLines.size > 12) Text("…", fontSize = 10.sp)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showHunks = false }) { Text("Close") } }
+        )
+    }
+    if (showProblems && doc != null) {
+        val problems = remember(doc.text, doc.path) { com.gituploader.app.util.SyntaxLint.check(doc.path, doc.text) }
+        AlertDialog(
+            onDismissRequest = { showProblems = false },
+            title = { Text("Problems (${problems.size})") },
+            text = { Column(Modifier.verticalScroll(rememberScrollState())) { problems.forEach { p -> TextButton(onClick = { showProblems = false; doc.reveal = EditorOps.offsetOfLine(doc.text, p.line) }) { Text("Line ${p.line}: ${p.message}", fontSize = 12.sp) } } } },
+            confirmButton = { TextButton(onClick = { showProblems = false }) { Text("Close") } }
+        )
+    }
+    if (showChangeAll && doc != null) {
+        val target = remember { if (doc.tfv.selection.collapsed) com.gituploader.app.util.Occurrences.wordAt(doc.text, doc.tfv.selection.start) else doc.text.substring(doc.tfv.selection.min, doc.tfv.selection.max) }
+        var repl by remember { mutableStateOf(target) }
+        val count = remember { if (doc.tfv.selection.collapsed) com.gituploader.app.util.Occurrences.wholeWord(doc.text, target, 10_000).size else com.gituploader.app.util.Occurrences.exact(doc.text, target, 10_000).size }
+        AlertDialog(
+            onDismissRequest = { showChangeAll = false },
+            title = { Text("Change all $count occurrence(s)") },
+            text = { OutlinedTextField(repl, { repl = it }, label = { Text("Replace \"${target.take(30)}\" with") }, singleLine = true) },
+            confirmButton = { Button(onClick = { showChangeAll = false; val (t, n) = com.gituploader.app.util.Occurrences.replaceAll(doc.tfv, repl); doc.replaceAll(t); vm.showMessage("Changed $n occurrence(s)") }, enabled = target.isNotEmpty() && repl != target) { Text("Change all") } },
+            dismissButton = { TextButton(onClick = { showChangeAll = false }) { Text("Cancel") } }
+        )
+    }
+    if (showRename && doc != null) {
+        val oldName = remember { com.gituploader.app.util.Definitions.wordAt(doc.text, doc.tfv.selection.start) }
+        var newName by remember { mutableStateOf(oldName) }
+        AlertDialog(
+            onDismissRequest = { showRename = false },
+            title = { Text(if (oldName.isEmpty()) "Rename symbol" else "Rename '$oldName'") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(newName, { newName = it }, singleLine = true, label = { Text("New name") })
+                    Text("Every whole-word match in the project is listed first so you can review it. It is a text search, not type-aware: check strings and comments.", style = MaterialTheme.typography.labelSmall)
+                }
+            },
+            confirmButton = { Button(onClick = { showRename = false; vm.renameSymbol(doc, newName.trim()) }, enabled = oldName.isNotEmpty() && newName.isNotBlank() && newName != oldName) { Text("Review matches") } },
+            dismissButton = { TextButton(onClick = { showRename = false }) { Text("Cancel") } }
+        )
+    }
     if (showGoto && doc != null) {
         var line by remember { mutableStateOf("") }
         AlertDialog(
@@ -439,7 +576,10 @@ private fun EditorMenu(
     onDismiss: () -> Unit, onGoto: () -> Unit, onSettings: () -> Unit, onPalette: () -> Unit,
     onZen: () -> Unit, zen: Boolean, onDelete: () -> Unit, onCommit: () -> Unit,
     onCopy: (String) -> Unit, onOpenUrl: (String) -> Unit,
-    onSymbols: () -> Unit, onSnippets: () -> Unit, onCompare: () -> Unit, onGist: () -> Unit
+    onSymbols: () -> Unit, onSnippets: () -> Unit, onCompare: () -> Unit, onGist: () -> Unit,
+    onRename: () -> Unit = {},
+    onChangeAll: () -> Unit = {},
+    onHunks: () -> Unit = {}
 ) {
     @Composable fun Item(label: String, enabled: Boolean = true, action: () -> Unit) {
         DropdownMenuItem(text = { Text(label) }, enabled = enabled, onClick = { onDismiss(); action() })
@@ -453,8 +593,30 @@ private fun EditorMenu(
         val t = doc.tfv
         Item("Go to line…", action = onGoto)
         Item("Go to symbol…", action = onSymbols)
+        Item("Go to definition") { vm.goToDefinition(doc) }
+        Item("Find usages") { vm.findUsages(doc) }
+        if (!doc.readOnly && (doc.path.endsWith(".kt") || doc.path.endsWith(".java"))) Item("Add import for name…") { vm.suggestImports(doc) }
+        if (!doc.readOnly) Item("Rename symbol…") { onRename() }
         Item("Fold all blocks") { doc.folds = Folding.regions(doc.text, Syntax.languageFor(doc.path).id).map { it.startLine }.toSet() }
         Item("Unfold all") { doc.folds = emptySet() }
+        Item("Changes in this file (side by side)", enabled = !doc.isNew && doc.dirty, action = onHunks)
+        Item(if (EditorOps.lineOfOffset(doc.text, doc.tfv.selection.start) in doc.bookmarks) "Remove bookmark" else "Add bookmark here") {
+            val ln = EditorOps.lineOfOffset(doc.text, doc.tfv.selection.start)
+            doc.bookmarks = if (ln in doc.bookmarks) doc.bookmarks - ln else doc.bookmarks + ln
+        }
+        Item("Next bookmark", enabled = doc.bookmarks.isNotEmpty()) {
+            val ln = EditorOps.lineOfOffset(doc.text, doc.tfv.selection.start)
+            (doc.bookmarks.sorted().firstOrNull { it > ln } ?: doc.bookmarks.minOrNull())?.let { doc.reveal = EditorOps.offsetOfLine(doc.text, it) }
+        }
+        Item("Previous bookmark", enabled = doc.bookmarks.isNotEmpty()) {
+            val ln = EditorOps.lineOfOffset(doc.text, doc.tfv.selection.start)
+            (doc.bookmarks.sorted().lastOrNull { it < ln } ?: doc.bookmarks.maxOrNull())?.let { doc.reveal = EditorOps.offsetOfLine(doc.text, it) }
+        }
+        Item(if (state.settings.showProblems) "Hide errors & warnings" else "Show errors & warnings") { vm.updateSettings { it.copy(showProblems = !it.showProblems) }; doc.dismissedLint = null }
+        Item("Go back (previous position)") { vm.navigateBack() }
+        Item(if (state.settings.minimap) "Hide minimap" else "Show minimap") { vm.updateSettings { it.copy(minimap = !it.minimap) } }
+        Item(if (state.settings.indentGuides) "Hide indent guides" else "Show indent guides") { vm.updateSettings { it.copy(indentGuides = !it.indentGuides) } }
+        Item(if (state.settings.bracketColors) "Plain brackets" else "Colorize bracket pairs") { vm.updateSettings { it.copy(bracketColors = !it.bracketColors) } }
         Item("Toggle word wrap") { vm.updateSettings { it.copy(wrap = !it.wrap) } }
         Item("Font size +") { vm.updateSettings { it.copy(fontSize = (it.fontSize + 1).coerceAtMost(28)) } }
         Item("Font size −") { vm.updateSettings { it.copy(fontSize = (it.fontSize - 1).coerceAtLeast(8)) } }
@@ -479,9 +641,29 @@ private fun EditorMenu(
             Item("Move line down") { doc.tfv = EditorOps.moveLine(t, false) }
             Item("Indent") { doc.tfv = EditorOps.indentLines(t, " ".repeat(state.settings.tabSize), false) }
             Item("Outdent") { doc.tfv = EditorOps.indentLines(t, " ".repeat(state.settings.tabSize), true) }
-            if (Syntax.languageFor(doc.path).id == "json") {
-                Item("Format JSON") { formatJson(doc.text)?.let { doc.replaceAll(it) } ?: vm.notify("Invalid JSON — cannot format.") }
+            HorizontalDivider()
+            Item("Select next occurrence") { doc.tfv = com.gituploader.app.util.Occurrences.selectNext(doc.tfv) }
+            Item("Change all occurrences…", action = onChangeAll)
+            Item("Join lines") { doc.tfv = com.gituploader.app.util.SurroundOps.joinLines(t) }
+            Item("Surround selection with ( )", enabled = !t.selection.collapsed) { doc.tfv = com.gituploader.app.util.SurroundOps.surround(t, '(') }
+            Item("Surround selection with { }", enabled = !t.selection.collapsed) { doc.tfv = com.gituploader.app.util.SurroundOps.surround(t, '{') }
+            Item("Surround selection with \" \"", enabled = !t.selection.collapsed) { doc.tfv = com.gituploader.app.util.SurroundOps.surround(t, '"') }
+            Item("Remove surrounding pair") { doc.tfv = com.gituploader.app.util.SurroundOps.unsurround(t) }
+            Item("UPPERCASE") { doc.tfv = com.gituploader.app.util.CaseOps.applyToSelection(t, com.gituploader.app.util.CaseOps::upper) }
+            Item("lowercase") { doc.tfv = com.gituploader.app.util.CaseOps.applyToSelection(t, com.gituploader.app.util.CaseOps::lower) }
+            Item("Title Case") { doc.tfv = com.gituploader.app.util.CaseOps.applyToSelection(t, com.gituploader.app.util.CaseOps::title) }
+            Item("camelCase") { doc.tfv = com.gituploader.app.util.CaseOps.applyToSelection(t, com.gituploader.app.util.CaseOps::camel) }
+            Item("PascalCase") { doc.tfv = com.gituploader.app.util.CaseOps.applyToSelection(t, com.gituploader.app.util.CaseOps::pascal) }
+            Item("snake_case") { doc.tfv = com.gituploader.app.util.CaseOps.applyToSelection(t, com.gituploader.app.util.CaseOps::snake) }
+            Item("kebab-case") { doc.tfv = com.gituploader.app.util.CaseOps.applyToSelection(t, com.gituploader.app.util.CaseOps::kebab) }
+            Item("CONSTANT_CASE") { doc.tfv = com.gituploader.app.util.CaseOps.applyToSelection(t, com.gituploader.app.util.CaseOps::constant) }
+            HorizontalDivider()
+            val ext = doc.path.substringAfterLast('.', "").lowercase()
+            if (ext == "json") {
+                Item("Format JSON") { com.gituploader.app.util.Formatter.json(doc.text)?.let { doc.replaceAll(it) } ?: vm.showMessage("This JSON has errors; fix them first.") }
+                Item("Minify JSON") { com.gituploader.app.util.Formatter.minifyJson(doc.text)?.let { doc.replaceAll(it) } ?: vm.showMessage("This JSON has errors; fix them first.") }
             }
+            Item("Tidy whitespace") { doc.replaceAll(com.gituploader.app.util.Formatter.tidy(doc.text)) }
             Item("Sort lines (A→Z)") { doc.replaceAll(EditorOps.sortLines(doc.text, t.selection)) }
             Item("Sort lines (Z→A), unique") { doc.replaceAll(EditorOps.sortLines(doc.text, t.selection, descending = true, unique = true)) }
             Item("Tabs → spaces") { doc.replaceAll(EditorOps.tabsToSpaces(doc.text, state.settings.tabSize)) }

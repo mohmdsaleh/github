@@ -150,3 +150,49 @@ gradle assembleDebug
 
 ## v7.9
 - Stable signing: no `.jks` needed. **Create a new key for me** generates a 30-year RSA-2048 PKCS12 keystore on the device with a random password, fills in alias/password, and offers **Save backup (.jks)** to Downloads/GitUploader.
+
+## v8.0
+- Editor: gutter change bars (modified/added/deleted vs the last commit), live JSON / YAML / bracket checks, **Go to definition** (open tabs, then the whole repo), pinch-to-zoom font size, a swipe key to move the caret like a trackpad, and language-specific symbol keys.
+- Commit: a project check warns before a commit that would leave Gradle modules without a build file (the `core`/`feature` problem).
+- Actions: a "What went wrong" summary turns hundreds of compiler errors into a diagnosis with hints.
+- Signing: setting up stable signing now switches your other push/PR workflows to manual-only, so a push builds once.
+- Manage: one-tap **GitHub Pages** for the current branch.
+
+## v8.1
+- Upload resume survives the app being closed: uploaded blob ids are cached on disk for 12 h, so retrying a failed commit skips the files that already reached GitHub.
+- Unsaved files remember the caret position and reopen there.
+
+## v8.2
+- **Install fix:** a downloaded Actions APK is kept (validated, one file per artifact). A failed install, a cancelled prompt or the "install unknown apps" detour never needs a second download; the install resumes when you return. A build signed with a different key is detected before installing.
+- Editor: Find usages, Rename symbol (review in the project search first), Format / Minify JSON, Tidy whitespace.
+- Commit: "Suggest a message"; the project check can add missing `include(...)` lines to settings.gradle(.kts) in one tap.
+- Manage: a ready Android build workflow can be staged in one tap.
+
+## v8.2.1
+- Downloaded APKs are deleted automatically after a day, and can be deleted at once from GitHub → Manage → "Delete downloaded APKs".
+
+## v8.3
+- **Build & install:** Actions → Run workflow → *Build & install*. The app starts the workflow, watches it, then downloads and installs the APK (using the cached-download flow from 8.2).
+- **What changed since the last good build?** In a failed run's menu: commits and files between the last successful build of that workflow and the broken one.
+- **History secret scan:** Manage → scans what the recent commits *added* for credentials, since deleting a file does not remove it from history.
+
+## v8.4
+- Manage: **Largest & duplicate files** (identical content found by git blob id, with the wasted space) and **APK size of recent builds** (with the change between builds).
+- Editor: **Add import for name…** (Kotlin/Java): finds the declaration in the project and inserts the import in sorted position.
+
+## v8.5 — editor, VS Code style
+- **Bracket pair colorization** (3 colours by depth, unmatched closers in red), **indent guides**, **highlight of every occurrence** of the word under the caret, optional **minimap** (tap/drag to jump).
+- **Breadcrumbs** (`file › class › function`, tap to jump) and a **Problems** list for JSON/YAML/bracket errors.
+- **Ctrl+D** select next occurrence, **Change all occurrences…**, **Ctrl+J** join lines, surround selection with ( ) { } " ", remove surrounding pair, case conversions (UPPER, lower, Title, camel, Pascal, snake, kebab, CONSTANT).
+- **Go back** (Alt+Left) after "Go to definition".
+- Menu toggles for minimap / indent guides / bracket colours.
+
+## v8.6 — editor
+- **Sticky scroll:** the headers of the blocks you are inside (class / function) stay pinned at the top; tap one to jump.
+- **Side-by-side changes** for the open file (menu → *Changes in this file*), with **Revert this block** per change.
+- **Bookmarks** (blue dot in the gutter) with next/previous.
+- **Auto-closing tags** in HTML/XML/JSX and a small **Emmet**: type `ul>li.item*3` or `div#app.box>h1+p` and press Tab.
+
+## v8.7
+- **Full screen editor:** a visible full-screen button in the editor's top bar. It hides the app bars *and* the system status/navigation bars (swipe from the edge to peek); a slim bar with Find / Commit / Exit remains. Back also exits.
+- **Close errors and warnings:** every problem banner (syntax, JSON/YAML, workflow check) has a ✕; it stays closed until the problems change. Menu → *Hide errors & warnings* turns the banners off completely.

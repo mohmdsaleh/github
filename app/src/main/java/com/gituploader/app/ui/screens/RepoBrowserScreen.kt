@@ -144,6 +144,7 @@ fun RepoBrowserScreen(
     var showPalette by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var zen by remember { mutableStateOf(false) }
+    com.gituploader.app.ui.components.ImmersiveMode(zen)
     var itemsToDelete by remember { mutableStateOf<List<GitHubContentItem>?>(null) }
 
     val inSelectionMode = state.selectedPaths.isNotEmpty()
@@ -218,12 +219,14 @@ fun RepoBrowserScreen(
             onCancel = { viewModel.cancelRun(detail.run.id) },
             onRerunAll = { viewModel.rerunWorkflow(detail.run.id) },
             onRerunFailed = { viewModel.rerunFailedJobs(detail.run.id) },
+            onCompareGood = { viewModel.compareWithLastGood(detail.run) },
             onDelete = { viewModel.deleteRun(detail.run.id) },
             onDownloadLogs = { viewModel.downloadRunLogs(detail.run.id) },
             onDownloadArtifact = { viewModel.downloadArtifact(it) },
             onInstallArtifact = { viewModel.installArtifact(it) },
             onSaveLog = { name, text -> viewModel.saveTextToDownloads(name, text) }
         )
+        state.actions.compare?.let { BuildCompareDialog(it) { viewModel.closeBuildCompare() } }
         ActionsAutoRefresh(state, viewModel)
         return
     }

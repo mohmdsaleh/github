@@ -97,6 +97,7 @@ fun ChangesTab(state: AppUiState, vm: MainViewModel) {
                 Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Commit to ${if (newBranch) "new branch" else state.selectedBranch}", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                        if (message.isBlank()) TextButton(onClick = { message = vm.suggestCommitMessage() }) { Text("✨ Suggest a message") }
                         OutlinedTextField(
                             message, { message = it }, label = { Text("Commit message") }, minLines = 2, maxLines = 5,
                             modifier = Modifier.fillMaxWidth(), enabled = !busy
@@ -213,6 +214,30 @@ fun ChangesTab(state: AppUiState, vm: MainViewModel) {
                 }) { Text("Commit anyway", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { vm.dismissConflicts() }) { Text("Review files") } }
+        )
+    }
+    state.changes.preflight?.let { warns ->
+        AlertDialog(
+            onDismissRequest = { vm.dismissConflicts() },
+            title = { Text("Project check") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("This commit may break the build:")
+                    warns.take(10).forEach { Text("• $it", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium) }
+                    if (warns.size > 10) Text("…and ${warns.size - 10} more", style = MaterialTheme.typography.labelSmall)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pending?.let { vm.commitChanges(it.sel, it.message, it.branch, openPr = it.openPr, ignoreSecrets = true, ignorePreflight = true) } ?: vm.dismissConflicts()
+                }) { Text("Commit anyway", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                Row {
+                    if (warns.any { it.contains("is not listed") }) TextButton(onClick = { vm.dismissConflicts(); vm.fixSettingsIncludes() }) { Text("Fix settings.gradle") }
+                    TextButton(onClick = { vm.dismissConflicts() }) { Text("Review files") }
+                }
+            }
         )
     }
     if (discardAll) {

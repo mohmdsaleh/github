@@ -53,6 +53,14 @@ import com.gituploader.app.util.GitHubLinks
 import com.gituploader.app.util.Merge3
 import com.gituploader.app.util.EditorOps
 import com.gituploader.app.util.GitHash
+import com.gituploader.app.util.CommitMessage
+import com.gituploader.app.util.RepoHealth
+import com.gituploader.app.util.ImportFix
+import com.gituploader.app.util.HistoryScan
+import com.gituploader.app.util.BuildWatch
+import com.gituploader.app.util.Definitions
+import com.gituploader.app.util.formatFileSize
+import com.gituploader.app.util.ProjectCheck
 import com.gituploader.app.util.SecretScanner
 import com.gituploader.app.util.SigningSetup
 import com.gituploader.app.data.RepoSnapshot
@@ -85,7 +93,7 @@ import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
 
 @Serializable
-private data class DraftDoc(val path: String, val isNew: Boolean, val sha: String? = null, val original: String = "", val text: String = "", val originPath: String? = null)
+private data class DraftDoc(val path: String, val isNew: Boolean, val sha: String? = null, val original: String = "", val text: String = "", val originPath: String? = null, val caret: Int = 0)
 
 @Serializable
 private data class DraftDelete(val path: String, val sha: String, val size: Long = 0)
@@ -108,7 +116,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** Open editor tabs. Lives outside the StateFlow so typing stays fast. */
     val workspace = Workspace()
     private var workspaceRepo: String? = null
-    private val api = GitHubApiClient()
+    private val api = GitHubApiClient().also { com.gituploader.app.data.installBlobCache(File(getApplication<Application>().filesDir, "blob-cache.tsv")) }
 
     private val _uiState = MutableStateFlow(AppUiState(savedClientId = tokenStore.getClientId(), settings = settingsStore.load(), appSettings = settingsStore.loadApp().also { }, offlineList = offlineStore.list(), locked = settingsStore.loadApp().appLock, accounts = tokenStore.accounts()))
     val uiState: StateFlow<AppUiState> = _uiState.asStateFlow()
@@ -184,6 +192,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
     }
+
+    fun showMessage(text: String) = info(text)
 
     private fun info(text: String) {
         _uiState.update { it.copy(snack = SnackEvent(newId(), text, isError = false)) }
@@ -2091,7 +2101,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 stageAdd(SigningSetup.KEYSTORE_PATH, bytes)
                 stageAdd(SigningSetup.WORKFLOW_PATH, SigningSetup.workflow(useAlias, storePassword, kp).toByteArray(Charsets.UTF_8))
                 _uiState.update { it.copy(repoTab = RepoTab.CHANGES) }
-                info("Staged ${SigningSetup.KEYSTORE_PATH} and ${SigningSetup.WORKFLOW_PATH}. ${info.message} Commit them from Changes.")
+                val off = ctx()?.let { runCatching { disableOtherWorkflows(it, SigningSetup.WORKFLOW_PATH) }.getOrDefault(emptyList()) }.orEmpty()
+                info("Staged ${SigningSetup.KEYSTORE_PATH} and ${SigningSetup.WORKFLOW_PATH}. ${info.message}" + (if (off.isNotEmpty()) " Switched to manual-only: ${off.joinToString()}." else "") + " Commit them from Changes.")
                 onDone("")
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -2133,7 +2144,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (e is CancellationException) throw e
                     autoError = e.message ?: "unknown error"; false
                 }
-                if (created) info("The 4 secrets were created on GitHub and the workflow is staged. Commit it from Changes.")
+                val off = c?.let { runCatching { disableOtherWorkflows(it, SigningSetup.WORKFLOW_PATH) }.getOrDefault(emptyList()) }.orEmpty()
+                val offNote = if (off.isNotEmpty()) " Switched to manual-only: ${off.joinToString()}." else ""
+                if (created) info("The 4 secrets were created on GitHub and the workflow is staged.$offNote Commit it from Changes.")
                 else info("Staged ${SigningSetup.WORKFLOW_PATH}. Create the 4 secrets on GitHub, then commit.")
                 onDone(values, autoError, created)
             } catch (e: Exception) {
@@ -2141,6 +2154,331 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 onDone(null, e.message ?: "Failed", false)
             }
         }
+    }
+
+
+    // ---- Go to definition ------------------------------------------------------------------------------------
+
+    fun goToDefinition(from: TabDoc) {
+        val word = Definitions.wordAt(from.text, from.tfv.selection.start)
+        if (word.isEmpty()) { info("Put the caret on a name first."); return }
+        val c = ctx()
+        viewModelScope.launch {
+            try {
+                val open = workspace.docs.filter { it.isText }.asSequence().map { it.path to it.text }
+                var hits = Definitions.find(word, from.path, open)
+                if (hits.isEmpty() && c != null) {
+                    val snap = ensureSnapshot(c)
+                    hits = Definitions.find(word, from.path, snap.files.asSequence().mapNotNull { f -> f.text?.let { f.path to it } })
+                }
+                when {
+                    hits.isEmpty() -> info("No definition of '$word' found.")
+                    hits.size == 1 -> openDefinition(from, hits[0])
+                    else -> _uiState.update { it.copy(definitionHits = hits) }
+                }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                info("Could not search for '$word': ${e.message}")
+            }
+        }
+    }
+
+    /** Where the caret was before "go to definition", so Alt+Left / "Go back" can return. */
+    private val navStack = ArrayList<Pair<String, Int>>()
+
+    fun navigateBack() {
+        val (path, offset) = navStack.removeLastOrNull() ?: run { info("Nowhere to go back to."); return }
+        val doc = workspace.find(path)
+        if (doc != null && doc.isText) { workspace.activate(doc); doc.reveal = offset.coerceIn(0, doc.text.length) }
+        else openDoc(path, 0)
+    }
+
+    fun openDefinition(from: TabDoc?, hit: Definitions.Hit) {
+        _uiState.update { it.copy(definitionHits = null) }
+        if (from != null) { navStack += from.path to from.tfv.selection.start; if (navStack.size > 50) navStack.removeAt(0) }
+        if (from != null && from.path == hit.path) from.reveal = EditorOps.offsetOfLine(from.text, hit.line)
+        else openDoc(hit.path, hit.line)
+    }
+
+    fun dismissDefinitions() { _uiState.update { it.copy(definitionHits = null) } }
+
+
+
+    // ---- Build & install, compare builds, history scan -------------------------------------------------------
+
+    private var buildJob: Job? = null
+
+    private fun setBuildInstall(v: BuildInstallState?) = _uiState.update { it.copy(actions = it.actions.copy(buildInstall = v)) }
+
+    fun dismissBuildInstall() { buildJob?.cancel(); setBuildInstall(null) }
+
+    /** Starts [workflow], waits for it to finish, then downloads and installs its APK. */
+    fun buildAndInstall(workflow: WorkflowDef, ref: String) {
+        val c = ctx() ?: return
+        buildJob?.cancel()
+        buildJob = viewModelScope.launch {
+            val started = System.currentTimeMillis()
+            fun st(msg: String, runId: Long? = null, finished: Boolean = false, failed: Boolean = false) =
+                setBuildInstall(BuildInstallState(workflow.name, msg, runId, finished, failed))
+            try {
+                st("Starting '${workflow.name}' on $ref…")
+                api.dispatchWorkflow(c.token, c.owner, c.name, workflow.id, ref)
+                var run: WorkflowRun? = null
+                var attempts = 0
+                while (run == null && attempts < 20) {
+                    delay(4000); attempts++
+                    run = runCatching { BuildWatch.pickRun(api.listWorkflowRuns(c.token, c.owner, c.name, branch = ref, perPage = 10), workflow.id, started) }.getOrNull()
+                }
+                if (run == null) { st("The new run did not appear. Check the Actions list.", finished = true, failed = true); return@launch }
+                val deadline = System.currentTimeMillis() + 40L * 60 * 1000
+                var failures = 0
+                while (!BuildWatch.isFinished(run!!)) {
+                    st("Building… run #${run.runNumber} (${run.status.replace('_', ' ')})", run.id)
+                    if (System.currentTimeMillis() > deadline) { st("Gave up waiting after 40 minutes. The build may still finish; check Actions.", run.id, finished = true, failed = true); return@launch }
+                    delay(8000)
+                    try { run = api.getWorkflowRun(c.token, c.owner, c.name, run.id); failures = 0 }
+                    catch (e: Exception) { if (e is CancellationException) throw e; if (++failures >= 6) throw e }
+                }
+                val done = run!!
+                if (done.conclusion != "success") {
+                    st("The build ${done.conclusion ?: "ended"}. Open the run to see why, fix it, then try again.", done.id, finished = true, failed = true)
+                    openRun(done)
+                    return@launch
+                }
+                st("Build succeeded. Looking for the APK…", done.id)
+                val artifact = BuildWatch.pickArtifact(api.listRunArtifacts(c.token, c.owner, c.name, done.id))
+                if (artifact == null) { st("The build succeeded but produced no downloadable artifact.", done.id, finished = true, failed = true); return@launch }
+                st("Downloading and installing '${artifact.name}'…", done.id, finished = true)
+                installArtifact(artifact)
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                st("Stopped: ${e.message ?: "unknown error"}", finished = true, failed = true)
+            }
+        }
+    }
+
+    fun compareWithLastGood(run: WorkflowRun) {
+        val c = ctx() ?: return
+        val good = BuildWatch.lastGoodBefore(_uiState.value.actions.runs, run)
+        if (good == null) { info("No earlier successful build of this workflow was found in the loaded runs."); return }
+        _uiState.update { it.copy(actions = it.actions.copy(compare = BuildCompareState(good, run))) }
+        viewModelScope.launch {
+            try {
+                val r = api.compare(c.token, c.owner, c.name, good.headSha!!, run.headSha ?: run.headBranch.orEmpty())
+                _uiState.update { it.copy(actions = it.actions.copy(compare = it.actions.compare?.copy(result = r))) }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                _uiState.update { it.copy(actions = it.actions.copy(compare = it.actions.compare?.copy(error = e.message ?: "Could not compare"))) }
+            }
+        }
+    }
+
+    fun closeBuildCompare() = _uiState.update { it.copy(actions = it.actions.copy(compare = null)) }
+
+    private var historyJob: Job? = null
+
+    /** Scans what the last [limit] commits ADDED for credentials (deleted secrets stay visible in history). */
+    fun scanHistoryForSecrets(limit: Int = 40) {
+        val c = ctx() ?: return
+        historyJob?.cancel()
+        _uiState.update { it.copy(historyScan = HistoryScanState()) }
+        historyJob = viewModelScope.launch {
+            try {
+                val commits = api.listCommits(c.token, c.owner, c.name, c.branch, perPage = limit)
+                val found = ArrayList<HistoryScan.Finding>()
+                commits.forEachIndexed { i, cm ->
+                    _uiState.update { it.copy(historyScan = it.historyScan?.copy(progress = "Checking commit ${i + 1}/${commits.size}…", checked = i)) }
+                    val full = api.getCommit(c.token, c.owner, c.name, cm.sha)
+                    full.files.forEach { f -> found += HistoryScan.scanPatch(cm.sha.take(7), f.filename, f.patch) }
+                }
+                _uiState.update { it.copy(historyScan = HistoryScanState(running = false, checked = commits.size, findings = found.distinct().take(100))) }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                _uiState.update { it.copy(historyScan = HistoryScanState(running = false, error = e.message ?: "Scan failed")) }
+            }
+        }
+    }
+
+    fun closeHistoryScan() { historyJob?.cancel(); _uiState.update { it.copy(historyScan = null) } }
+
+
+    // ---- Repository health, build size history, add import --------------------------------------------------
+
+    fun loadRepoHealth() {
+        val c = ctx() ?: return
+        _uiState.update { it.copy(repoHealth = RepoHealthState()) }
+        viewModelScope.launch {
+            try {
+                val tree = treeEntries(c)
+                val dups = RepoHealth.duplicates(tree)
+                _uiState.update { it.copy(repoHealth = RepoHealthState(loading = false, largest = RepoHealth.largest(tree), duplicates = dups.take(30), wasted = RepoHealth.wastedBytes(dups))) }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                _uiState.update { it.copy(repoHealth = RepoHealthState(loading = false, error = e.message ?: "Failed")) }
+            }
+        }
+    }
+
+    fun closeRepoHealth() = _uiState.update { it.copy(repoHealth = null) }
+
+    /** Size of the APK of the last successful builds, oldest first, with the change from one build to the next. */
+    fun loadSizeTrend() {
+        val c = ctx() ?: return
+        _uiState.update { it.copy(sizeTrend = SizeTrendState()) }
+        viewModelScope.launch {
+            try {
+                val runs = api.listWorkflowRuns(c.token, c.owner, c.name, status = "success", perPage = 10).sortedBy { it.runNumber }
+                val pts = ArrayList<Pair<String, Long>>()
+                for (r in runs) {
+                    val a = BuildWatch.pickArtifact(runCatching { api.listRunArtifacts(c.token, c.owner, c.name, r.id) }.getOrDefault(emptyList())) ?: continue
+                    pts += "#${r.runNumber}" to a.sizeInBytes
+                }
+                _uiState.update { it.copy(sizeTrend = SizeTrendState(loading = false, points = RepoHealth.sizeTrend(pts))) }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                _uiState.update { it.copy(sizeTrend = SizeTrendState(loading = false, error = e.message ?: "Failed")) }
+            }
+        }
+    }
+
+    fun closeSizeTrend() = _uiState.update { it.copy(sizeTrend = null) }
+
+    /** Finds where the name under the caret is declared and offers the matching import line. */
+    fun suggestImports(doc: TabDoc) {
+        val name = Definitions.wordAt(doc.text, doc.tfv.selection.start)
+        if (!(doc.path.endsWith(".kt") || doc.path.endsWith(".java"))) { info("Add import works for Kotlin and Java files."); return }
+        if (!Definitions.isIdentifier(name)) { info("Put the caret on a name first."); return }
+        val c = ctx()
+        viewModelScope.launch {
+            try {
+                val open = workspace.docs.filter { it.isText && it !== doc }.asSequence().map { it.path to it.text }
+                var found = ImportFix.suggest(name, doc.text, open)
+                if (found.isEmpty() && c != null) {
+                    val snap = ensureSnapshot(c)
+                    found = ImportFix.suggest(name, doc.text, snap.files.asSequence().mapNotNull { f -> f.text?.let { f.path to it } })
+                }
+                when {
+                    found.isEmpty() -> info("No declaration of '$name' found in the project.")
+                    found.size == 1 -> applyImport(doc, found[0])
+                    else -> _uiState.update { it.copy(importChoices = found, importTarget = doc.path) }
+                }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                info("Could not search for '$name': ${e.message}")
+            }
+        }
+    }
+
+    fun applyImport(doc: TabDoc, fq: String) {
+        _uiState.update { it.copy(importChoices = null, importTarget = null) }
+        val updated = ImportFix.apply(doc.text, fq, semicolon = doc.path.endsWith(".java"))
+        if (updated == doc.text) info("Already imported: $fq") else { doc.replaceAll(updated); info("Added import $fq") }
+    }
+
+    fun dismissImportChoices() = _uiState.update { it.copy(importChoices = null, importTarget = null) }
+
+    // ---- Find usages / rename symbol (through the existing project search) -----------------------------------
+
+    private fun searchFor(word: String, replacement: String?) {
+        _uiState.update {
+            it.copy(
+                repoTab = RepoTab.SEARCH, selectedPaths = emptySet(),
+                search = it.search.copy(
+                    mode = SearchMode.CONTENT, hasSearched = false, queryError = null,
+                    options = it.search.options.copy(query = word, replacement = replacement.orEmpty(), replaceMode = replacement != null, wholeWord = true, caseSensitive = true, useRegex = false, scopePath = "")
+                )
+            )
+        }
+        runSearch()
+    }
+
+    fun findUsages(from: TabDoc) {
+        val word = Definitions.wordAt(from.text, from.tfv.selection.start)
+        if (!Definitions.isIdentifier(word)) { info("Put the caret on a name first."); return }
+        searchFor(word, null)
+    }
+
+    /** Opens the project search prepared to replace every whole-word occurrence of the name under the caret. */
+    fun renameSymbol(from: TabDoc, newName: String) {
+        val word = Definitions.wordAt(from.text, from.tfv.selection.start)
+        if (!Definitions.isIdentifier(word)) { info("Put the caret on a name first."); return }
+        if (!Definitions.isIdentifier(newName)) { info("'$newName' is not a valid name."); return }
+        if (newName == word) return
+        searchFor(word, newName)
+        info("Review the matches, untick any you want to keep, then press Replace all. The edits go to Changes.")
+    }
+
+    // ---- One-tap fixes & templates ---------------------------------------------------------------------------
+
+    /** Adds include(":module") lines to settings.gradle(.kts) for modules that have a build file but are not listed. */
+    fun fixSettingsIncludes() {
+        val c = ctx() ?: return
+        viewModelScope.launch {
+            try {
+                val tree = treeEntries(c)
+                val live = effectiveTree(tree, workspace.pending, workspace.docs).entries.filter { !it.isDir }.map { it.path }.toSet()
+                val settingsPath = listOf("settings.gradle.kts", "settings.gradle").firstOrNull { it in live }
+                if (settingsPath == null) { info("No settings.gradle(.kts) found."); return@launch }
+                val text = workspace.find(settingsPath)?.takeIf { it.isText }?.text
+                    ?: workspace.pending.adds[settingsPath]?.let { String(it, Charsets.UTF_8) }
+                    ?: api.openFile(c.token, c.owner, c.name, settingsPath, c.branch).text.orEmpty()
+                val missing = ProjectCheck.unlistedModules(live, text)
+                if (missing.isEmpty()) { info("Every module is already listed."); return@launch }
+                val fixed = ProjectCheck.addIncludes(text, missing, settingsPath.endsWith(".kts"))
+                val doc = workspace.find(settingsPath)
+                if (doc != null && doc.isText) doc.replaceAll(fixed) else stageAdd(settingsPath, fixed.toByteArray(Charsets.UTF_8))
+                info("Added ${missing.size} include line(s) to $settingsPath: ${missing.joinToString()}. Commit it from Changes.")
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                reportError("Could not fix settings.gradle", e)
+            }
+        }
+    }
+
+    fun stageAndroidWorkflow() {
+        stageAdd(ProjectCheck.templateWorkflowPath, ProjectCheck.androidWorkflowTemplate().toByteArray(Charsets.UTF_8))
+        _uiState.update { it.copy(repoTab = RepoTab.CHANGES) }
+        info("Staged ${ProjectCheck.templateWorkflowPath}. Commit it to start building the APK on every push.")
+    }
+
+    /** Suggested commit message for what is staged right now. */
+    fun suggestCommitMessage(): String {
+        val pend = workspace.pending
+        val dirty = workspace.docs.filter { it.dirty }
+        return CommitMessage.suggest(
+            modified = dirty.filter { !it.isNew }.map { it.path },
+            added = dirty.filter { it.isNew }.map { it.path } + pend.adds.keys,
+            deleted = pend.deletes.keys.toList(),
+            moved = pend.moves.entries.map { it.value.from to it.key }
+        )
+    }
+
+    // ---- GitHub Pages ----------------------------------------------------------------------------------------
+
+    fun enablePages() = run("Could not enable GitHub Pages") { c ->
+        val url = api.enablePages(c.token, c.owner, c.name, c.branch)
+        success("GitHub Pages is on: $url (it can take a minute to appear)")
+    }
+
+    // ---- Keep only the signed workflow automatic -------------------------------------------------------------
+
+    /** Stages a manual-only version of every other workflow that triggers on push/PR. Returns the files changed. */
+    private suspend fun disableOtherWorkflows(c: Ctx, keep: String): List<String> {
+        val tree = treeEntries(c)
+        val live = effectiveTree(tree, workspace.pending, workspace.docs).entries.filter { !it.isDir }
+        val changed = ArrayList<String>()
+        for (f in live) {
+            val p = f.path
+            if (!p.startsWith(".github/workflows/") || !(p.endsWith(".yml") || p.endsWith(".yaml")) || p == keep) continue
+            val text = workspace.find(p)?.takeIf { it.isText }?.text
+                ?: workspace.pending.adds[p]?.let { String(it, Charsets.UTF_8) }
+                ?: runCatching { api.openFile(c.token, c.owner, c.name, p, c.branch).text }.getOrNull()
+                ?: continue
+            val off = SigningSetup.disableTriggers(text) ?: continue
+            stageAdd(p, off.toByteArray(Charsets.UTF_8))
+            changed += p.substringAfterLast('/')
+        }
+        return changed
     }
 
     /** Removes staged uploads whose content is identical to what GitHub already has. */
@@ -2319,6 +2657,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Saves every uncommitted edit of the open repository to private storage. */
     fun persistDrafts() {
+        com.gituploader.app.data.uploadedBlobs.save()
         val repo = _uiState.value.selectedRepo ?: return
         try {
             val dirty = workspace.docs.filter { it.dirty }
@@ -2330,7 +2669,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             val payload = DraftFile(
                 repo.fullName, _uiState.value.selectedBranch,
-                dirty.map { DraftDoc(it.path, it.isNew, it.sha, it.original, it.text, it.originPath) },
+                dirty.map { DraftDoc(it.path, it.isNew, it.sha, it.original, it.text, it.originPath, it.tfv.selection.start) },
                 adds = pend.adds.mapValues { android.util.Base64.encodeToString(it.value, android.util.Base64.NO_WRAP) },
                 deletes = pend.deletes.map { DraftDelete(it.key, it.value.sha, it.value.size) },
                 moves = pend.moves.map { DraftMove(it.key, it.value.from, it.value.sha, it.value.size) }
@@ -2364,7 +2703,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val doc = TabDoc(d.path)
             doc.originPath = d.originPath
             doc.loadText(d.original, d.sha, d.text.length.toLong(), d.isNew)
-            doc.tfv = androidx.compose.ui.text.input.TextFieldValue(d.text)
+            doc.tfv = androidx.compose.ui.text.input.TextFieldValue(d.text, androidx.compose.ui.text.TextRange(d.caret.coerceIn(0, d.text.length)))
+            doc.reveal = d.caret.coerceIn(0, d.text.length)
             doc.pushHistory()
             workspace.docs.add(doc)
         }
@@ -2390,7 +2730,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         try {
             val payload = DraftFile(
                 repo.fullName, _uiState.value.selectedBranch,
-                dirty.map { DraftDoc(it.path, it.isNew, it.sha, it.original, it.text, it.originPath) },
+                dirty.map { DraftDoc(it.path, it.isNew, it.sha, it.original, it.text, it.originPath, it.tfv.selection.start) },
                 adds = pend.adds.mapValues { android.util.Base64.encodeToString(it.value, android.util.Base64.NO_WRAP) },
                 deletes = pend.deletes.map { DraftDelete(it.key, it.value.sha, it.value.size) },
                 moves = pend.moves.map { DraftMove(it.key, it.value.from, it.value.sha, it.value.size) }
@@ -2538,6 +2878,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- Source control ---
 
+
+    /** Gradle structure problems the commit would introduce (missing modules etc.), found before CI does. */
+    private suspend fun preflightWarnings(c: Ctx, docs: List<TabDoc>, adds: Map<String, ByteArray>, dels: Map<String, *>, mvs: Map<String, *>): List<String> {
+        fun gradle(p: String) = p.endsWith(".gradle") || p.endsWith(".gradle.kts")
+        val touched = docs.any { gradle(it.path) } || adds.keys.any(::gradle) || dels.keys.any(::gradle) || mvs.isNotEmpty() || dels.size >= 5 || adds.size >= 20
+        if (!touched) return emptyList()
+        return try {
+            val tree = treeEntries(c)
+            val live = effectiveTree(tree, workspace.pending, workspace.docs).entries.filter { !it.isDir }
+            val paths = live.map { it.path }.toSet()
+            val local = HashMap<String, String>()
+            workspace.docs.forEach { if (it.isText) local[it.path] = it.text }
+            workspace.pending.adds.forEach { (k, v) -> if (gradle(k) && v.size < 200_000) local[k] = String(v, Charsets.UTF_8) }
+            var reads = 0
+            val remote = HashMap<String, String>()
+            for (p in paths.filter(::gradle)) {
+                if (p in local || reads >= 30) continue
+                reads++
+                runCatching { api.openFile(c.token, c.owner, c.name, p, c.branch).text }.getOrNull()?.let { remote[p] = it }
+            }
+            ProjectCheck.gradle(paths) { local[it] ?: remote[it] }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            emptyList()
+        }
+    }
+
     fun dismissConflicts() {
         _uiState.update { it.copy(changes = ChangesState()) }
     }
@@ -2547,7 +2914,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * Every item is compared with the version on GitHub first: if somebody changed it since it was staged,
      * the user must decide.
      */
-    fun commitChanges(sel: ChangeSelection, message: String, newBranch: String?, overwrite: Boolean = false, openPr: Boolean = false, ignoreSecrets: Boolean = false) {
+    fun commitChanges(sel: ChangeSelection, message: String, newBranch: String?, overwrite: Boolean = false, openPr: Boolean = false, ignoreSecrets: Boolean = false, ignorePreflight: Boolean = false) {
         val c = ctx() ?: return
         val pend = workspace.pending
         val docs = workspace.docs.filter { it.path in sel.docs && it.dirty }
@@ -2568,6 +2935,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(changes = ChangesState(committing = true, progress = "Checking for conflicts…")) }
         commitJob = viewModelScope.launch {
             try {
+                if (!ignorePreflight) {
+                    val warnings = preflightWarnings(c, docs, adds, dels, mvs)
+                    if (warnings.isNotEmpty()) { _uiState.update { it.copy(changes = ChangesState(preflight = warnings)) }; return@launch }
+                }
                 val head = try {
                     api.getBranchHead(c.token, c.owner, c.name, c.branch)
                 } catch (e: GitHubApiException) {
@@ -3138,30 +3509,78 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Downloads an Actions artifact, pulls the .apk out of it and hands it to the system installer. */
+    /** APK that is downloaded and waiting for the "install unknown apps" permission. */
+    private var pendingApk: File? = null
+
+    /**
+     * Downloads (once) and installs an Actions artifact. The APK stays cached in app storage, so a failed install,
+     * a missing permission or a cancelled prompt never needs a second download: press Install again.
+     */
     fun installArtifact(artifact: WorkflowArtifact) {
         val c = ctx() ?: return
         val app = getApplication<Application>()
         viewModelScope.launch {
             _uiState.update { it.copy(actions = it.actions.copy(downloadingArtifactId = artifact.id)) }
             try {
-                val apk = withContext(Dispatchers.IO) {
+                val name = "${c.name}-${artifact.id}.apk"
+                val (apk, fromCache) = withContext(Dispatchers.IO) {
                     val dir = AppUpdater.updatesDir(app)
-                    dir.listFiles()?.forEach { it.delete() }
-                    val zip = File(dir, "artifact.zip")
-                    zip.outputStream().use { out -> api.downloadArtifactZip(c.token, c.owner, c.name, artifact.id, out) }
-                    AppUpdater.extractApk(zip, dir, "${c.name}-${artifact.id}.apk").also { zip.delete() }
+                    AppUpdater.pruneExcept(dir, name)
+                    val cached = File(dir, name)
+                    if (AppUpdater.isValidApk(cached)) cached to true
+                    else {
+                        cached.delete()
+                        val zip = File(dir, "artifact.zip.part")
+                        try {
+                            zip.outputStream().use { out -> api.downloadArtifactZip(c.token, c.owner, c.name, artifact.id, out) }
+                            AppUpdater.extractApk(zip, dir, "$name.part").also { it.renameTo(cached) }
+                        } finally { zip.delete(); File(dir, "$name.part").delete() }
+                        cached to false
+                    }
                 }
+                if (!AppUpdater.isValidApk(apk)) throw IllegalStateException("The downloaded APK is damaged. Press Install again to download it afresh.").also { apk.delete() }
+                val installed = AppUpdater.signatureSha256(app)
+                val incoming = AppUpdater.apkSignatureSha256(app, apk)
+                if (installed != null && incoming != null && installed != incoming) {
+                    info("This build is signed with a different key than the installed app, so Android will refuse the update. Uninstall GitUploader once (or set up stable signing), then install. The file is saved, no new download needed.")
+                } else if (fromCache) info("Using the APK already downloaded.")
                 if (!AppUpdater.canInstall(app)) {
-                    info("Allow \"Install unknown apps\" for GitUploader, then press Install again.")
+                    pendingApk = apk
+                    info("Allow \"Install unknown apps\" for GitUploader. The install continues automatically when you come back.")
                     AppUpdater.openInstallPermissionSettings(app)
                 } else AppUpdater.install(app, apk)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                reportError("Could not install '${artifact.name}'", e)
+                reportError("Could not install '${artifact.name}'. Press Install again: a finished download is kept.", e)
             } finally {
                 _uiState.update { it.copy(actions = it.actions.copy(downloadingArtifactId = null)) }
             }
         }
+    }
+
+    /** Removes APKs downloaded more than a day ago (called at start-up). */
+    fun cleanOldDownloads() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { AppUpdater.cleanOld(AppUpdater.updatesDir(getApplication()), 24L * 3600 * 1000) }
+        }
+    }
+
+    /** Frees the space used by downloaded APKs; returns a message for the user. */
+    fun clearDownloadedApks() {
+        viewModelScope.launch {
+            val freed = withContext(Dispatchers.IO) { runCatching { AppUpdater.clearAll(AppUpdater.updatesDir(getApplication())) }.getOrDefault(0L) }
+            pendingApk = null
+            info("Deleted downloaded APKs (${formatFileSize(freed)} freed).")
+        }
+    }
+
+    /** Called when the app returns to the foreground: finishes an install that was waiting for the permission. */
+    fun resumePendingInstall() {
+        val apk = pendingApk ?: return
+        val app = getApplication<Application>()
+        if (!AppUpdater.canInstall(app)) return
+        pendingApk = null
+        if (AppUpdater.isValidApk(apk)) AppUpdater.install(app, apk)
     }
 
     fun downloadRunLogs(runId: Long) {

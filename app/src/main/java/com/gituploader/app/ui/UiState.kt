@@ -132,7 +132,9 @@ data class ChangesState(
     /** Paths whose remote version changed since they were opened (waiting for a decision). */
     val conflicts: List<String>? = null,
     /** Likely credentials found in the files about to be committed (waiting for a decision). */
-    val secrets: List<com.gituploader.app.util.SecretFinding>? = null
+    val secrets: List<com.gituploader.app.util.SecretFinding>? = null,
+    /** Project structure problems found before committing (waiting for a decision). */
+    val preflight: List<String>? = null
 )
 
 data class CommitsState(
@@ -175,7 +177,25 @@ data class ActionsState(
     val onlyCurrentBranch: Boolean = false,
     val workflows: List<WorkflowDef> = emptyList(),
     val downloadingArtifactId: Long? = null,
-    val detail: RunDetailState? = null
+    val detail: RunDetailState? = null,
+    val buildInstall: BuildInstallState? = null,
+    val compare: BuildCompareState? = null
+)
+
+/** Progress of "build and install": dispatch → wait → download → install. */
+data class BuildInstallState(val workflowName: String, val message: String, val runId: Long? = null, val finished: Boolean = false, val failed: Boolean = false)
+
+/** "What changed between the last good build and this one". */
+data class BuildCompareState(
+    val good: com.gituploader.app.data.WorkflowRun,
+    val bad: com.gituploader.app.data.WorkflowRun,
+    val result: com.gituploader.app.data.CompareResult? = null,
+    val error: String? = null
+)
+
+data class HistoryScanState(
+    val running: Boolean = true, val progress: String = "", val checked: Int = 0,
+    val findings: List<com.gituploader.app.util.HistoryScan.Finding> = emptyList(), val error: String? = null
 )
 
 enum class SearchMode { CONTENT, FILES }
@@ -312,6 +332,14 @@ data class GistsState(val show: Boolean = false, val items: List<GistItem> = emp
 data class AppUiState(
     val insights: InsightsState = InsightsState(),
     val stashCount: Int = 0,
+    val historyScan: HistoryScanState? = null,
+    val repoHealth: RepoHealthState? = null,
+    val sizeTrend: SizeTrendState? = null,
+    /** Candidate imports (fully qualified names) for the name under the caret, and the file they go into. */
+    val importChoices: List<String>? = null,
+    val importTarget: String? = null,
+    /** Candidate declarations for "Go to definition" when there is more than one. */
+    val definitionHits: List<com.gituploader.app.util.Definitions.Hit>? = null,
     val isCheckingAuth: Boolean = true,
     val user: GitHubUser? = null,
     val hasSavedSession: Boolean = false,
@@ -376,3 +404,13 @@ data class AppUiState(
     val rateLimit: RateLimitInfo? = null,
     val snack: SnackEvent? = null
 )
+
+data class RepoHealthState(
+    val loading: Boolean = true,
+    val largest: List<TreeFile> = emptyList(),
+    val duplicates: List<List<TreeFile>> = emptyList(),
+    val wasted: Long = 0,
+    val error: String? = null
+)
+
+data class SizeTrendState(val loading: Boolean = true, val points: List<com.gituploader.app.util.RepoHealth.SizePoint> = emptyList(), val error: String? = null)

@@ -644,6 +644,9 @@ data class UpdateRepoRequest(
 @Serializable data class TransferRequest(@SerialName("new_owner") val newOwner: String)
 @Serializable data class ActionsPermission(val enabled: Boolean = true)
 @Serializable data class TopicsRequest(val names: List<String>)
+@Serializable data class PagesSource(val branch: String, val path: String = "/")
+@Serializable data class CreatePagesRequest(val source: PagesSource)
+@Serializable data class PagesInfo(@SerialName("html_url") val htmlUrl: String? = null, val status: String? = null)
 
 /** Latest commit on a branch / of a path, fetched in bulk through GraphQL. */
 data class CommitBrief(

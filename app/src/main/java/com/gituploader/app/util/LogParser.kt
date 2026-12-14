@@ -53,3 +53,38 @@ object LogParser {
         return (important + noise).take(limit)
     }
 }
+
+/** Collapses a wall of compiler errors into a short human diagnosis. */
+object LogSummary {
+    data class Summary(val headline: String, val details: List<String>, val hints: List<String>)
+
+    fun summarize(lines: List<LogLine>): Summary? {
+        val errors = lines.filter { it.level == LogLevel.ERROR }.map { it.text.trim() }.filter { it.isNotEmpty() }
+        if (errors.isEmpty()) return null
+        val hints = ArrayList<String>()
+        val details = ArrayList<String>()
+        val unresolved = errors.mapNotNull { Regex("^e: file://(\\S+?):(\\d+):\\d+\\s+Unresolved reference '?([^']*)'?").find(it) }
+        if (unresolved.isNotEmpty()) {
+            val names = unresolved.groupingBy { it.groupValues[3] }.eachCount().entries.sortedByDescending { it.value }
+            val files = unresolved.map { it.groupValues[1].substringAfterLast('/') }.distinct()
+            details += "${unresolved.size} unresolved reference(s) in ${files.size} file(s): ${files.take(4).joinToString()}"
+            details += "Most common: " + names.take(6).joinToString { "${it.key} (${it.value})" }
+            val lower = names.map { it.key }
+            if (lower.any { it in setOf("core", "feature", "data", "domain", "ui") })
+                hints += "Packages like core/feature are missing: the folders were not uploaded, or the module is not in settings.gradle(.kts) / app dependencies."
+            if (lower.any { it == "R" }) hints += "'R' unresolved: resources failed to generate (often a manifest/resource error earlier in the log) or the namespace is wrong."
+            if (lower.any { it in setOf("dagger", "Inject", "HiltAndroidApp", "AndroidEntryPoint") }) hints += "Hilt/Dagger missing: add the Hilt plugin and ksp/kapt dependencies."
+            if (lower.any { it in setOf("navigation", "NavHost", "composable", "rememberNavController") }) hints += "Navigation Compose dependency is missing."
+            if (lower.any { it == "adaptive" }) hints += "material3-adaptive dependency is missing."
+        }
+        val wrong = errors.firstOrNull { it.contains("What went wrong") || it.startsWith("* What went wrong") }
+        Regex("Could not resolve ([^\\s]+)").find(errors.joinToString("\n"))?.let { hints += "Dependency '${it.groupValues[1]}' could not be resolved: check its name/version and the repositories block." }
+        if (errors.any { it.contains("SDK location not found") }) hints += "Android SDK not found: use the setup-android action or a runner image with the SDK."
+        if (errors.any { it.contains("Unsupported class file major version") || it.contains("requires Java") }) hints += "Java version mismatch: set up JDK 17 with actions/setup-java."
+        val first = errors.firstOrNull { !it.startsWith("Process completed") && !it.startsWith("FAILURE") && !it.startsWith("e: file") && !it.contains("What went wrong") } ?: errors.first()
+        val head = if (unresolved.isNotEmpty()) "The compiler could not find ${unresolved.map { it.groupValues[3] }.distinct().size} name(s)" else first.take(160)
+        if (unresolved.isEmpty()) details += errors.filterNot { it.startsWith("Process completed") }.distinct().take(5).map { it.take(200) }
+        if (wrong != null && unresolved.isEmpty()) details += wrong
+        return Summary(head, details, hints)
+    }
+}

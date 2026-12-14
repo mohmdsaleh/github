@@ -55,6 +55,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import com.gituploader.app.ui.components.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -82,6 +83,8 @@ import com.gituploader.app.data.CheckAnnotation
 import com.gituploader.app.data.WorkflowArtifact
 import com.gituploader.app.data.WorkflowJob
 import com.gituploader.app.data.WorkflowRun
+import com.gituploader.app.ui.BuildCompareState
+import androidx.compose.foundation.verticalScroll
 import com.gituploader.app.ui.ActionsState
 import com.gituploader.app.ui.AppUiState
 import com.gituploader.app.ui.MainViewModel
@@ -150,6 +153,16 @@ fun ActionsTabContent(state: AppUiState, vm: MainViewModel) {
                 Text("Run workflow")
             }
         }
+        actions.buildInstall?.let { bi ->
+            Surface(color = if (bi.failed) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), shape = MaterialTheme.shapes.small) {
+                Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (!bi.finished) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) else Text(if (bi.failed) "⚠" else "✓")
+                    Spacer(Modifier.width(8.dp))
+                    Text(bi.message, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = { vm.dismissBuildInstall() }) { Text(if (bi.finished) "OK" else "Cancel") }
+                }
+            }
+        }
         if (actions.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
 
         when {
@@ -177,7 +190,8 @@ fun ActionsTabContent(state: AppUiState, vm: MainViewModel) {
             actions = actions,
             defaultBranch = state.selectedBranch,
             onDismiss = { showDispatch = false },
-            onRun = { wf, ref -> showDispatch = false; vm.dispatchWorkflow(wf, ref) }
+            onRun = { wf, ref -> showDispatch = false; vm.dispatchWorkflow(wf, ref) },
+            onBuildInstall = { wf, ref -> showDispatch = false; vm.buildAndInstall(wf, ref) }
         )
     }
 }
@@ -232,7 +246,8 @@ private fun DispatchDialog(
     actions: ActionsState,
     defaultBranch: String,
     onDismiss: () -> Unit,
-    onRun: (com.gituploader.app.data.WorkflowDef, String) -> Unit
+    onRun: (com.gituploader.app.data.WorkflowDef, String) -> Unit,
+    onBuildInstall: (com.gituploader.app.data.WorkflowDef, String) -> Unit = { _, _ -> }
 ) {
     var selectedId by remember { mutableStateOf<Long?>(null) }
     var ref by remember { mutableStateOf(defaultBranch) }
@@ -282,7 +297,12 @@ private fun DispatchDialog(
                 enabled = selectedId != null && ref.isNotBlank()
             ) { Text("Run") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+        dismissButton = {
+            Row {
+                TextButton(onClick = { usable.firstOrNull { it.id == selectedId }?.let { onBuildInstall(it, ref.trim()) } }, enabled = selectedId != null && ref.isNotBlank()) { Text("Build & install") }
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        }
     )
 }
 
@@ -302,6 +322,7 @@ fun RunDetailScreen(
     onCancel: () -> Unit,
     onRerunAll: () -> Unit,
     onRerunFailed: () -> Unit,
+    onCompareGood: () -> Unit = {},
     onDelete: () -> Unit,
     onDownloadLogs: () -> Unit,
     onDownloadArtifact: (WorkflowArtifact) -> Unit,
@@ -366,6 +387,11 @@ fun RunDetailScreen(
                                     onClick = { menuOpen = false; onRerunAll() }
                                 )
                                 if (run.conclusion != "success") {
+                                    DropdownMenuItem(
+                                        text = { Text("What changed since the last good build?") },
+                                        leadingIcon = { Icon(Icons.Default.Replay, null) },
+                                        onClick = { menuOpen = false; onCompareGood() }
+                                    )
                                     DropdownMenuItem(
                                         text = { Text("Re-run failed jobs") },
                                         leadingIcon = { Icon(Icons.Default.Replay, null) },
@@ -526,6 +552,7 @@ private fun FailureSummary(
 ) {
     val failedStep = job.steps.firstOrNull { it.conclusion == "failure" }
     val issues = remember(log) { log?.let { LogParser.issues(LogParser.parse(it), limit = 12) }.orEmpty() }
+    val summary = remember(log) { log?.let { com.gituploader.app.util.LogSummary.summarize(LogParser.parse(it)) } }
     val errorAnnotations = annotations.orEmpty().filter { it.annotationLevel == "failure" || it.annotationLevel == "error" }
     Card(
         Modifier.fillMaxWidth(),
@@ -562,6 +589,16 @@ private fun FailureSummary(
                     )
                     SelectionContainer {
                         Text(a.message.orEmpty(), style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                    }
+                }
+            }
+            summary?.let { sm ->
+                Surface(color = MaterialTheme.colorScheme.errorContainer, shape = MaterialTheme.shapes.small) {
+                    Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("What went wrong", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
+                        Text(sm.headline, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
+                        sm.details.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
+                        sm.hints.forEach { Text("💡 $it", style = MaterialTheme.typography.bodySmall) }
                     }
                 }
             }
@@ -834,4 +871,33 @@ private fun LogLineRow(line: LogLine, query: String) {
             fontWeight = if (line.level == LogLevel.GROUP) FontWeight.Bold else FontWeight.Normal
         )
     }
+}
+
+
+/** Commits and files between the last good build and the broken one. */
+@Composable
+fun BuildCompareDialog(state: BuildCompareState, onClose: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Since build #${state.good.runNumber} (last good)") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val r = state.result
+                when {
+                    state.error != null -> Text(state.error, color = MaterialTheme.colorScheme.error)
+                    r == null -> Row { CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp)); Text("Comparing…") }
+                    else -> {
+                        Text("${r.totalCommits} commit(s), ${r.files.size} file(s) changed before build #${state.bad.runNumber}", fontWeight = FontWeight.SemiBold)
+                        r.commits.take(15).forEach { Text("• ${it.commit.message.lineSequence().firstOrNull().orEmpty().take(90)}", style = MaterialTheme.typography.bodySmall) }
+                        if (r.commits.size > 15) Text("…and ${r.commits.size - 15} more", style = MaterialTheme.typography.labelSmall)
+                        HorizontalDivider()
+                        r.files.take(25).forEach { Text("${it.filename}  +${it.additions} −${it.deletions}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace) }
+                        if (r.files.size > 25) Text("…and ${r.files.size - 25} more files", style = MaterialTheme.typography.labelSmall)
+                        Text("The break is most likely in one of these files.", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onClose) { Text("Close") } }
+    )
 }

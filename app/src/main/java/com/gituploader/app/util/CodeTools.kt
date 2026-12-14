@@ -374,7 +374,7 @@ object WorkflowLint {
             }
             if (jobNames.isEmpty()) out += "`jobs:` has no jobs."
         }
-        Regex("uses:\\s*([\\w.-]+/[\\w.-]+)(?:@(\\S+))?").findAll(text).forEach { m ->
+        Regex("uses:\\s*([\\w.-]+/[\\w.-]+(?:/[\\w./-]+)?)(?:@(\\S+))?").findAll(text).forEach { m ->
             val action = m.groupValues[1]
             val ref = m.groupValues[2]
             if (ref.isEmpty() && !action.startsWith("./")) out += "`$action` has no version (use `$action@v1`-style refs)."

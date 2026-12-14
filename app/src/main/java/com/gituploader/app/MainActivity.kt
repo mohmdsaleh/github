@@ -52,6 +52,11 @@ class MainActivity : ComponentActivity() {
 
     private fun vm(): MainViewModel = androidx.lifecycle.ViewModelProvider(this)[MainViewModel::class.java]
 
+    override fun onResume() {
+        super.onResume()
+        runCatching { vm().resumePendingInstall() }
+    }
+
     override fun onStop() {
         super.onStop()
         stoppedAt = System.currentTimeMillis()
@@ -90,6 +95,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        runCatching { vm().cleanOldDownloads() }
         enableEdgeToEdge()
         setContent {
             val vm: MainViewModel = viewModel()

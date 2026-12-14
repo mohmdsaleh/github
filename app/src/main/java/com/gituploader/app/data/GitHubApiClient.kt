@@ -61,7 +61,11 @@ class GitHubApiException(
 
 @OptIn(ExperimentalSerializationApi::class)
 /** Blob ids uploaded in this process, per repo — lets a retried commit skip files that already made it. */
-private val uploadedBlobs = java.util.concurrent.ConcurrentHashMap<String, MutableSet<String>>()
+internal var uploadedBlobs = BlobCache(null)
+    private set
+
+/** Call once at startup so the cache survives the app being closed. */
+fun installBlobCache(file: java.io.File) { uploadedBlobs = BlobCache(file) }
 
 private const val MAX_BLOB_BYTES = 95 * 1024 * 1024
 private const val MAX_LFS_BYTES = 2000L * 1024 * 1024
@@ -386,7 +390,7 @@ class GitHubApiClient(private val apiBase: String = "https://api.github.com") {
                     gate.withPermit {
                         val localSha = GitHash.blobSha(bytes)
                         // Resume support: blobs already uploaded by an earlier (failed) attempt are reused.
-                        if (uploadedBlobs[repoKey]?.contains(localSha) == true) {
+                        if (uploadedBlobs.contains(repoKey, localSha)) {
                             created[p] = localSha
                             onProgress(done.incrementAndGet(), puts.size, p)
                             return@withPermit
@@ -397,7 +401,7 @@ class GitHubApiClient(private val apiBase: String = "https://api.github.com") {
                                 executeAuthorized(token, "POST", blobUrl, apiJson.encodeToString(CreateBlobRequest(Base64.encodeToString(bytes, Base64.NO_WRAP), "base64")))
                             )
                             created[p] = blob.sha
-                            uploadedBlobs.getOrPut(repoKey) { java.util.concurrent.ConcurrentHashMap.newKeySet() }.add(blob.sha)
+                            uploadedBlobs.add(repoKey, blob.sha)
                         } catch (e: GitHubApiException) {
                             throw e.withPrefix("Uploading '$p' (${bytes.size / 1024} KB, file ${done.get() + 1}/${puts.size}): ")
                         }
@@ -1237,6 +1241,18 @@ class GitHubApiClient(private val apiBase: String = "https://api.github.com") {
 
     suspend fun setActionsEnabled(token: String, owner: String, repo: String, enabled: Boolean) =
         withContext(Dispatchers.IO) { executeAuthorized(token, "PUT", "${repoUrl(owner, repo)}/actions/permissions", apiJson.encodeToString(ActionsPermission(enabled))); Unit }
+
+    /** Turns on GitHub Pages for [branch] (root folder); returns the site URL. A 409 means Pages was already on. */
+    suspend fun enablePages(token: String, owner: String, repo: String, branch: String): String = withContext(Dispatchers.IO) {
+        try {
+            val body = apiJson.encodeToString(CreatePagesRequest(PagesSource(branch)))
+            apiJson.decodeFromString<PagesInfo>(executeAuthorized(token, "POST", "${repoUrl(owner, repo)}/pages", body)).htmlUrl
+        } catch (e: GitHubApiException) {
+            if (e.code != 409) throw e
+            null
+        } ?: apiJson.decodeFromString<PagesInfo>(executeAuthorized(token, "GET", "${repoUrl(owner, repo)}/pages")).htmlUrl
+            ?: "https://${owner.lowercase()}.github.io/$repo/"
+    }
 
     suspend fun setTopics(token: String, owner: String, repo: String, topics: List<String>) =
         withContext(Dispatchers.IO) { executeAuthorized(token, "PUT", "${repoUrl(owner, repo)}/topics", apiJson.encodeToString(TopicsRequest(topics))); Unit }

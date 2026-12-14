@@ -103,4 +103,30 @@ jobs:
         .replace("      - name: Re-sign with the stable key\n        run: |\n",
             "      - name: Re-sign with the stable key\n        run: |\n          if [ -z \"${'$'}KEYSTORE_BASE64\" ]; then echo \"Secret KEYSTORE_BASE64 is missing (Settings > Secrets and variables > Actions)\"; exit 1; fi\n          echo \"${'$'}KEYSTORE_BASE64\" | base64 -d > \"${'$'}RUNNER_TEMP/app.jks\"\n")
         .replace("--ks $KEYSTORE_PATH", "--ks \"${'$'}RUNNER_TEMP/app.jks\"")
+
+    /**
+     * Rewrites the top-level `on:` block of a workflow so it only runs when started by hand.
+     * Returns null when the workflow is already manual-only or has no recognisable `on:` block.
+     */
+    fun disableTriggers(yaml: String): String? {
+        val lines = yaml.split('\n')
+        val start = lines.indexOfFirst { Regex("^(on|\"on\"|'on'|true):").containsMatchIn(it) }
+        if (start < 0) return null
+        var end = start + 1
+        while (end < lines.size && (lines[end].isBlank() || lines[end].startsWith(" ") || lines[end].startsWith("\t") || lines[end].startsWith("#") || lines[end].startsWith("-"))) end++
+        while (end > start + 1 && lines[end - 1].isBlank()) end--
+        val block = lines.subList(start, end).joinToString("\n")
+        val inline = lines[start].substringAfter(':').trim()
+        val manualOnly = Regex("^\\s*workflow_dispatch\\s*:?\\s*$").let { re ->
+            val keys = if (inline.isNotEmpty()) listOf(inline.trim('[', ']', ' ', '{', '}')) else lines.subList(start + 1, end).filter { it.isNotBlank() && !it.trim().startsWith("#") && (it.length - it.trimStart().length) <= 2 }.map { it.trim() }
+            keys.isNotEmpty() && keys.all { re.matches(it) || it.startsWith("workflow_dispatch") }
+        }
+        if (manualOnly || !block.contains(Regex("push|pull_request|schedule|release|workflow_run|issues|create"))) return null
+        val out = ArrayList<String>()
+        out.addAll(lines.subList(0, start))
+        out += "on:   # automatic triggers disabled by GitUploader; run it by hand from the Actions tab"
+        out += "  workflow_dispatch:"
+        out.addAll(lines.subList(end, lines.size))
+        return out.joinToString("\n")
+    }
 }

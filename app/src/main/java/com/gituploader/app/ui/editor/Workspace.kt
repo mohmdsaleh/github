@@ -34,6 +34,10 @@ class TabDoc(initialPath: String) {
     var scrollY = 0
     /** Start lines (0-based) of the folded code blocks. */
     var folds by mutableStateOf(emptySet<Int>())
+    /** Bookmarked lines (0-based). They are dropped when lines are added or removed. */
+    var bookmarks by mutableStateOf(emptySet<Int>())
+    /** Signature of the problem banner the user closed; the banner stays hidden until the problems change. */
+    var dismissedLint by mutableStateOf<String?>(null)
     var error by mutableStateOf<String?>(null)
 
     private val history = ArrayList<String>()

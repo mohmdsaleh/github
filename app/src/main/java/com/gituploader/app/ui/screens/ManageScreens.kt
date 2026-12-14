@@ -164,6 +164,9 @@ private fun RepoSettingsSection(state: AppUiState, vm: MainViewModel) {
         SwitchRow("Allow auto-merge", checked = d.allowAutoMerge, enabled = canAdmin) { vm.updateRepoFlags(UpdateRepoRequest(allowAutoMerge = it), "Setting saved") }
         SwitchRow("Delete head branches after merge", checked = d.deleteBranchOnMerge, enabled = canAdmin) { vm.updateRepoFlags(UpdateRepoRequest(deleteBranchOnMerge = it), "Setting saved") }
         HorizontalDivider()
+        OutlinedButton(onClick = { vm.enablePages() }, enabled = canAdmin) { Text("Publish with GitHub Pages (this branch)") }
+        Text("Turns on a website for this branch's root folder (index.html / README).", style = MaterialTheme.typography.labelSmall)
+        HorizontalDivider()
         Text("Danger zone", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.error)
         OutlinedButton(onClick = { archiveDialog = true }, enabled = canAdmin) { Text(if (d.archived) "Unarchive repository…" else "Archive repository…", color = MaterialTheme.colorScheme.error) }
         OutlinedButton(onClick = { transferDialog = true }, enabled = canAdmin) { Text("Transfer ownership…", color = MaterialTheme.colorScheme.error) }
@@ -221,6 +224,77 @@ private fun StableSigningSection(state: AppUiState, vm: MainViewModel) {
     Section("App signing (update without uninstall)", "Same signature on every build") {
         Text("Each Actions build creates a new random debug key, so Android refuses to update the installed app. Attach your .jks once: the build is re-signed with it, and new APKs install as updates.", style = MaterialTheme.typography.bodySmall)
         OutlinedButton(onClick = { open = true }) { Text("Set up stable signing…") }
+        OutlinedButton(onClick = { vm.stageAndroidWorkflow() }) { Text("Add a ready Android build workflow") }
+        TextButton(onClick = { vm.clearDownloadedApks() }) { Text("Delete downloaded APKs (free space)") }
+        OutlinedButton(onClick = { vm.scanHistoryForSecrets() }) { Text("Scan recent history for leaked secrets") }
+        OutlinedButton(onClick = { vm.loadRepoHealth() }) { Text("Largest & duplicate files") }
+        OutlinedButton(onClick = { vm.loadSizeTrend() }) { Text("APK size of recent builds") }
+        Text("Downloaded builds are also deleted automatically after a day.", style = MaterialTheme.typography.labelSmall)
+    }
+    state.repoHealth?.let { h ->
+        AlertDialog(
+            onDismissRequest = { vm.closeRepoHealth() },
+            title = { Text("Repository health") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    when {
+                        h.loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                        h.error != null -> Text(h.error, color = MaterialTheme.colorScheme.error)
+                        else -> {
+                            Text("Largest files", fontWeight = FontWeight.SemiBold)
+                            h.largest.forEach { Text("${com.gituploader.app.util.formatFileSize(it.size)}  ${it.path}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace) }
+                            HorizontalDivider()
+                            if (h.duplicates.isEmpty()) Text("No identical files found.")
+                            else {
+                                Text("Identical files (${com.gituploader.app.util.formatFileSize(h.wasted)} wasted)", fontWeight = FontWeight.SemiBold)
+                                h.duplicates.take(12).forEach { g -> Text("• " + g.joinToString("  =  ") { it.path } + "  (${com.gituploader.app.util.formatFileSize(g[0].size)} each)", style = MaterialTheme.typography.bodySmall) }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { vm.closeRepoHealth() }) { Text("Close") } }
+        )
+    }
+    state.sizeTrend?.let { t ->
+        AlertDialog(
+            onDismissRequest = { vm.closeSizeTrend() },
+            title = { Text("APK size per build") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    when {
+                        t.loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                        t.error != null -> Text(t.error, color = MaterialTheme.colorScheme.error)
+                        t.points.isEmpty() -> Text("No successful build with a downloadable artifact was found.")
+                        else -> t.points.forEach { p ->
+                            val d = p.delta?.let { (if (it >= 0) "+" else "−") + com.gituploader.app.util.formatFileSize(kotlin.math.abs(it)) } ?: ""
+                            Text("${p.label}   ${com.gituploader.app.util.formatFileSize(p.bytes)}   $d", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { vm.closeSizeTrend() }) { Text("Close") } }
+        )
+    }
+    state.historyScan?.let { hs ->
+        AlertDialog(
+            onDismissRequest = { vm.closeHistoryScan() },
+            title = { Text("History scan") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    when {
+                        hs.running -> { LinearProgressIndicator(Modifier.fillMaxWidth()); Text(hs.progress.ifEmpty { "Starting…" }) }
+                        hs.error != null -> Text(hs.error, color = MaterialTheme.colorScheme.error)
+                        hs.findings.isEmpty() -> Text("Checked ${hs.checked} recent commit(s): nothing that looks like a credential was added.")
+                        else -> {
+                            Text("${hs.findings.size} possible secret(s) added in the last ${hs.checked} commits. Deleting a file does NOT remove it from history: revoke these credentials.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                            hs.findings.take(30).forEach { Text("• ${it.sha}  ${it.path}: ${it.kind} (${it.preview})", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace) }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { vm.closeHistoryScan() }) { Text(if (hs.running) "Stop" else "Close") } }
+        )
     }
     if (open) AlertDialog(
         onDismissRequest = { if (!busy) open = false },

@@ -9,7 +9,11 @@ data class EditorSettings(
     val tabSize: Int = 4,
     val lineNumbers: Boolean = true,
     val autoPair: Boolean = true,
-    val symbolBar: Boolean = true
+    val symbolBar: Boolean = true,
+    val minimap: Boolean = false,
+    val indentGuides: Boolean = true,
+    val bracketColors: Boolean = true,
+    val showProblems: Boolean = true
 )
 
 /** App-wide preferences (not editor related). */
@@ -35,14 +39,19 @@ class SettingsStore(context: Context) {
         tabSize = prefs.getInt("tabSize", 4).coerceIn(1, 8),
         lineNumbers = prefs.getBoolean("lineNumbers", true),
         autoPair = prefs.getBoolean("autoPair", true),
-        symbolBar = prefs.getBoolean("symbolBar", true)
+        symbolBar = prefs.getBoolean("symbolBar", true),
+        minimap = prefs.getBoolean("minimap", false),
+        indentGuides = prefs.getBoolean("indentGuides", true),
+        bracketColors = prefs.getBoolean("bracketColors", true),
+        showProblems = prefs.getBoolean("showProblems", true)
     )
 
     fun save(s: EditorSettings) {
         prefs.edit()
             .putString("theme", s.theme).putInt("fontSize", s.fontSize).putBoolean("wrap", s.wrap)
             .putInt("tabSize", s.tabSize).putBoolean("lineNumbers", s.lineNumbers)
-            .putBoolean("autoPair", s.autoPair).putBoolean("symbolBar", s.symbolBar).apply()
+            .putBoolean("autoPair", s.autoPair).putBoolean("symbolBar", s.symbolBar)
+            .putBoolean("minimap", s.minimap).putBoolean("indentGuides", s.indentGuides).putBoolean("bracketColors", s.bracketColors).putBoolean("showProblems", s.showProblems).apply()
     }
 
     fun loadApp(): AppSettings = AppSettings(

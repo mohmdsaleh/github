@@ -77,4 +77,31 @@ object AppUpdater {
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         )
     }
+
+    /** A cached APK is reusable if it is a non-empty, readable ZIP containing AndroidManifest.xml. */
+    fun isValidApk(f: File): Boolean = try {
+        f.isFile && f.length() > 0 && java.util.zip.ZipFile(f).use { z -> z.getEntry("AndroidManifest.xml") != null }
+    } catch (_: Exception) { false }
+
+    /** Deletes everything in [dir] except [keep] (old artifacts, partial downloads). */
+    fun pruneExcept(dir: File, keep: String) { dir.listFiles()?.forEach { if (it.name != keep) it.delete() } }
+
+    /** Signing certificate of an APK file (before installing it), same format as [signatureSha256]. */
+    @Suppress("DEPRECATION")
+    fun apkSignatureSha256(ctx: Context, apk: File): String? = try {
+        val pi = if (Build.VERSION.SDK_INT >= 28) ctx.packageManager.getPackageArchiveInfo(apk.path, PackageManager.GET_SIGNING_CERTIFICATES)
+        else ctx.packageManager.getPackageArchiveInfo(apk.path, PackageManager.GET_SIGNATURES)
+        val sig = if (Build.VERSION.SDK_INT >= 28) pi?.signingInfo?.apkContentsSigners?.firstOrNull() else pi?.signatures?.firstOrNull()
+        sig?.let { s -> MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString(":") { "%02X".format(it) } }
+    } catch (_: Exception) { null }
+
+    /** Deletes downloaded APKs / partial downloads older than [maxAgeMs]; returns the bytes freed. */
+    fun cleanOld(dir: File, maxAgeMs: Long, now: Long = System.currentTimeMillis()): Long {
+        var freed = 0L
+        dir.listFiles()?.forEach { if (now - it.lastModified() > maxAgeMs) { freed += it.length(); it.delete() } }
+        return freed
+    }
+
+    /** Deletes everything downloaded for installing; returns the bytes freed. */
+    fun clearAll(dir: File): Long = cleanOld(dir, -1)
 }
